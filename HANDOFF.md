@@ -3,8 +3,8 @@
 From the owner-started working session that built the app (CHARTER.md,
 Boundaries, Working sessions outside the roles), 21 December 2026.
 
-**In one line:** the app is built and tested, but not deployed, not reviewed
-and not carded. Everything a first deploy needs is in the repository; nothing
+**In one line:** the app is built, tested and merged into `main`, but not yet
+deployed, reviewed or carded. Everything a first deploy needs is in the repository; nothing
 has been created on Netlify, in DNS or in Supabase.
 
 ## 1. The app
@@ -30,9 +30,13 @@ has been created on Netlify, in DNS or in Supabase.
 
 ## 2. Where things are
 
-- **Code:** branch `claude/zealous-cray-cxv38k` of pisan-labs/autocomplete-mess,
-  on top of the repository's "Initial commit". No pull request yet: the owner
-  has not asked for one (this session opens one when asked).
+- **Code:** `main` of pisan-labs/autocomplete-mess. Merged on the owner's word
+  before any review (pisan-labs/autocomplete-mess#1, merge f468506; the owner:
+  "1 open pr and merge, reviewer can send fixes later / 2 deploy now"). A fresh
+  Reviewer reviews `main` after the fact; fixes come as pull requests.
+- **Deploy:** no Netlify site yet. The owner imports the repository in Netlify
+  (DEPLOY.md, step 4); PManager runs the gated steps (hintwise-workflow inbox
+  2026-12-21-autocomplete-mess-release-first).
 - **Records in the repository, and where I suggest they go:**
 
 | File | What it holds | Suggested home |

@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
@@ -131,5 +132,25 @@ describe('netlify.toml', () => {
     expect(toml).toContain(`Content-Security-Policy = "frame-ancestors 'none'"`);
     expect(toml).toContain('Referrer-Policy = "strict-origin"');
     expect(toml).toContain('X-Content-Type-Options = "nosniff"');
+  });
+});
+
+describe('the ignore command in netlify.toml', () => {
+  const toml = readFileSync('netlify.toml', 'utf8');
+  const command = /^ {2}ignore = '([^']*)'$/m.exec(toml)?.[1] ?? '';
+  // A real commit (CI's shallow checkout has HEAD): with a made-up one, git
+  // would fail and the old command would look right for the wrong reason.
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  const run = (cached: string, commit: string) =>
+    spawnSync('sh', ['-c', command], { env: { ...process.env, CACHED_COMMIT_REF: cached, COMMIT_REF: commit } }).status;
+
+  it('builds a first build or a build without cache, where Netlify sets both refs to the same commit', () => {
+    expect(head).toMatch(/^[0-9a-f]{40}$/);
+    expect(command).toContain('git diff --quiet');
+    expect(run(head, head)).not.toBe(0);
+  });
+
+  it('builds when there is no earlier build to compare with', () => {
+    expect(run('', head)).not.toBe(0);
   });
 });

@@ -2,10 +2,12 @@
   command = "npm run build"
   publish = "dist"
   # Every Netlify build costs credits. Skip the build when none of the site's
-  # inputs changed (a CHANGES.md or README edit): exit 0 means "skip". With no
-  # earlier build to compare (CACHED_COMMIT_REF empty), git diff fails and the
-  # build runs. Not yet tried on Netlify: check the first skipped build's log.
-  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- src public netlify data index.html csp.ts vite.config.ts package.json package-lock.json netlify.toml tsconfig.json"
+  # inputs changed since the last build (a CHANGES.md or README edit): exit 0
+  # means "skip". Without cache, and on a site's first build, Netlify sets
+  # CACHED_COMMIT_REF to COMMIT_REF, and a diff of a commit with itself would
+  # skip it; so the build always runs when the two are the same or empty.
+  # Not yet tried on Netlify: check the first skipped build's log.
+  ignore = '[ -n "$CACHED_COMMIT_REF" ] && [ "$CACHED_COMMIT_REF" != "$COMMIT_REF" ] && git diff --quiet "$CACHED_COMMIT_REF" "$COMMIT_REF" -- src public netlify data index.html csp.ts vite.config.ts package.json package-lock.json netlify.toml tsconfig.json'
 
 [build.environment]
   NODE_VERSION = "22"

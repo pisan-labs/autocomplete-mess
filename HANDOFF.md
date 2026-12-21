@@ -13,9 +13,13 @@ has been created on Netlify, in DNS or in Supabase.
 - **What it does.** A word game. Each round shows a sentence in which
   autocorrect swapped most of the words for wrong ones; the player works out
   what it said. One miss ends the streak; the best streaks go on the boards.
-- **Four games, each with its own boards** (all time, and this ISO week):
-  Sayings · Type it, Sayings · Pick it, Texts · Type it, Texts · Pick it.
-  120 sayings and 102 texts, written in this session.
+- **Four games, each with its own sentences and boards** (all time, and this
+  ISO week): Sayings · Type it (445), Sayings · Pick it (443), Texts · Type it
+  (532), Texts · Pick it (529); 1,949 in all, none in two games (the owner,
+  21 December: "the sentences for multiple choice and type it should be
+  separate", and "Much bigger set of sentences so restarting the game does not
+  give you advantage"). A player is not shown a sentence again in a game until
+  they have been shown them all.
 - **Option B:** its own repository, `pisan-labs/autocomplete-mess` (public;
   the slug, the repository and the address match). A Netlify site with one
   function (`/api/*`), a scheduled cleanup function, and Netlify Blobs (store

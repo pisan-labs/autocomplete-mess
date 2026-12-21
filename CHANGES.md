@@ -8,3 +8,4 @@
 2026-12-21 [code] Delete my account clears the game's Blobs data first; Download my data exports the name and best streaks (standing requirement 2).
 2026-12-21 [code] npm run remove-name: the owner removes a name from every board in one command (owner's answer 6); logic tested on the in-memory store.
 2026-12-21 [doc] README for players, DEPLOY.md (first deploy, live check, rollback, credits, sign-in), HANDOFF.md for PManager, data/README.md; CI workflow added.
+2026-12-21 [decision] Owner: "1 open pr and merge, reviewer can send fixes later / 2 deploy now / 3 yes / 4 yes"; MIT LICENSE added.

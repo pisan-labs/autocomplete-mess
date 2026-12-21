@@ -73,4 +73,4 @@ npm run e2e        # Playwright against the production build
 - DEPLOY.md: the first deploy, the live check, removing a name, turning on
   sign-in. HANDOFF.md: where the project stands.
 
-Built for [HintWise](https://hintwise.org).
+Built for [HintWise](https://hintwise.org). MIT licence (LICENSE).

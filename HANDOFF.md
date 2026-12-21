@@ -174,9 +174,8 @@ Nothing is live yet. DEPLOY.md has the first deploy and the live check.
    streak numbers, no email, would stay. This app's own Delete my account and
    Forget me do remove them. Recommendation: record it as a known gap with
    UpvoteMe and PasteMD.
-5. **Licence, for the owner.** `package.json` says MIT, as letmeclaudethat's
-   does; there is no LICENSE file. Recommendation: add an MIT LICENSE, as
-   ai-for-professors has.
+5. **Licence: answered.** The owner, 21 December: "4 yes". MIT, in LICENSE
+   (the same text and holder as claude-built-apps' LICENSE).
 
 ## 9. Suggestions for later
 

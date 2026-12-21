@@ -2,7 +2,7 @@
  * The game's API, as a pure function of the request and its dependencies,
  * so tests and the local dev server (vite.config.ts) run exactly this code:
  *
- *   POST /api/runs            { mode }                     start a run: the first sentence
+ *   POST /api/runs            { mode, token? }             start a run: the first sentence
  *   POST /api/runs/guess      { runId, guess | choice }    judge an answer (game.ts)
  *   POST /api/runs/give-up    { runId }                    end the run, show the answer
  *   POST /api/scores          { runId, name, token? }      put a finished run on its mode's boards
@@ -23,7 +23,6 @@
  * JSON `{ error, message }`, the message in plain words for the player.
  */
 import {
-  deckOfMode,
   isMode,
   MODES,
   type BoardResponse,
@@ -38,7 +37,7 @@ import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
 import { bearerToken, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
 import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withoutPlayer, withScore, type StoredEntry } from './board';
-import { applyAnswer, CHOICES, deckOf, giveUp, isRun, newRun, pickNext, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
+import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, seenAfter, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { update, type KV } from './store';
 
@@ -143,7 +142,7 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     const body = await readBody(req);
     switch (match.route) {
       case 'start':
-        return await start(body, deps);
+        return await start(req, body, deps);
       case 'guess':
         return await guess(body, deps);
       case 'give-up':
@@ -204,18 +203,43 @@ async function underHourlyLimit(deps: Deps): Promise<boolean> {
   return result.written;
 }
 
-async function start(body: Record<string, unknown>, deps: Deps): Promise<Response> {
+/**
+ * Who starts a run, if it can be told: the game is played without it, so a
+ * missing token or a sign-in that cannot be checked just means no memory of
+ * earlier games for this run.
+ */
+async function playerIfKnown(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string | null> {
+  try {
+    return await identify(req, body, deps);
+  } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
+    return isToken(body.token) ? deps.sha256Hex(`player:${body.token}`) : null;
+  }
+}
+
+function seenKey(player: string, mode: Mode): string {
+  return `seen/${player}/${mode}`;
+}
+
+function idsOf(x: unknown): string[] {
+  const ids = x && typeof x === 'object' ? (x as { ids?: unknown }).ids : undefined;
+  return Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : [];
+}
+
+async function start(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   const mode = body.mode;
   if (!isMode(mode)) return fail(400, 'bad-mode', 'Choose a game to play.');
   if (!(await underHourlyLimit(deps))) {
     return fail(429, 'slow-down', 'That is a lot of games in one hour. Please take a short break and come back.');
   }
-  const pool = deckOf(deps.puzzles, deckOfMode(mode));
-  const first = pickNext(pool, [], 0, deps.rng);
+  const pool = poolOf(deps.puzzles, mode);
+  const player = await playerIfKnown(req, body, deps);
+  const avoid = player ? idsOf((await deps.kv.get(seenKey(player, mode)))?.value) : [];
+  const first = pickNext(pool, [], 0, deps.rng, avoid);
   if (!first) return fail(503, 'no-puzzles', 'There are no sentences to play in this game just now.');
   const now = deps.now();
   const id = newRunId(now, deps.randomId());
-  const run = newRun(id, mode, now, first, deps.rng);
+  const run = newRun(id, mode, now, first, deps.rng, player, avoid);
   if (!(await deps.kv.create(runKey(id) as string, run))) {
     return fail(503, 'store', 'The game could not start. Please try again.');
   }
@@ -242,6 +266,13 @@ async function save(key: string, etag: string, step: Step, deps: Deps): Promise<
   if (!(await deps.kv.replace(key, step.run, etag))) {
     return fail(409, 'busy', 'Your last answer is still being checked. Please wait a moment.');
   }
+  // A finished run's sentences join the player's record, so their next game
+  // shows others. Only a finished run reveals answers, so only it counts.
+  if (step.run.status === 'over' && step.run.player) {
+    const { player, mode, seen } = step.run;
+    const poolSize = poolOf(deps.puzzles, mode).length;
+    await update(deps.kv, seenKey(player, mode), (cur) => ({ v: 1, ids: seenAfter(idsOf(cur), seen, poolSize) }));
+  }
   return json(200, step.response);
 }
 
@@ -263,8 +294,8 @@ async function guess(body: Record<string, unknown>, deps: Deps): Promise<Respons
   const { key, run, etag } = await loadRun(body, deps);
   const puzzle = currentPuzzle(run, deps);
   const answer = answerFrom(body, run);
-  const pool = deckOf(deps.puzzles, deckOfMode(run.mode));
-  const step = applyAnswer(run, puzzle, answer, deps.now(), (r) => pickNext(pool, r.seen, r.streak, deps.rng), deps.rng);
+  const pool = poolOf(deps.puzzles, run.mode);
+  const step = applyAnswer(run, puzzle, answer, deps.now(), (r) => pickNext(pool, r.seen, r.streak, deps.rng, r.avoid ?? []), deps.rng);
   return save(key, etag, step, deps);
 }
 
@@ -383,7 +414,7 @@ async function renameEverywhere(player: string, name: string, except: Mode, week
 async function adopt(device: string, account: string, deps: Deps): Promise<void> {
   if (device === account) return;
   const dev = asPlayer((await deps.kv.get(`player/${device}`))?.value);
-  if (!dev) return;
+  if (!dev) return adoptSeen(device, account, deps);
   const now = deps.now().toISOString();
   const merged = await update(deps.kv, `player/${account}`, (cur): PlayerRecord => {
     const acc = asPlayer(cur);
@@ -409,7 +440,19 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
       await update(deps.kv, key, (cur) => withMerged(cur, device, account, name));
     }
   }
+  await adoptSeen(device, account, deps);
   await deps.kv.delete(`player/${device}`);
+}
+
+/** The device's record of sentences shown joins the account's, mode by mode. */
+async function adoptSeen(device: string, account: string, deps: Deps): Promise<void> {
+  for (const mode of MODES) {
+    const from = await deps.kv.get(seenKey(device, mode));
+    if (!from) continue;
+    const poolSize = poolOf(deps.puzzles, mode).length;
+    await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: seenAfter(idsOf(cur), idsOf(from.value), poolSize) }));
+    await deps.kv.delete(seenKey(device, mode));
+  }
 }
 
 async function me(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
@@ -432,7 +475,9 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
     removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, player))).written || removed;
   }
   if (record) await deps.kv.delete(recordKey);
-  const out: ForgetResult = { forgotten: removed || !!record };
+  const seen = await deps.kv.keys(`seen/${player}/`);
+  for (const key of seen) await deps.kv.delete(key);
+  const out: ForgetResult = { forgotten: removed || !!record || seen.length > 0 };
   return json(200, out);
 }
 

@@ -195,7 +195,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.choices.replaceChildren();
     setBusy(true);
     try {
-      const r = await deps.api.start(mode);
+      const r = await deps.api.start(mode, await identity());
       runId = r.runId;
       streak = 0;
       ui.playTitle.textContent = MODE_LABEL[mode];

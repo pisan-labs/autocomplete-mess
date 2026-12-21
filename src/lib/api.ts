@@ -21,7 +21,8 @@ export class ApiError extends Error {
 export const OFFLINE = "Couldn't reach the game. Check your connection and try again.";
 
 export interface Api {
-  start(mode: Mode): Promise<StartResponse>;
+  /** `who` lets the server skip sentences this player was shown in earlier games. */
+  start(mode: Mode, who?: Identity): Promise<StartResponse>;
   guess(runId: string, guess: string): Promise<GuessResponse>;
   choose(runId: string, choice: number): Promise<GuessResponse>;
   giveUp(runId: string): Promise<GuessResponse>;
@@ -61,7 +62,7 @@ export function httpApi(send: typeof fetch = (...a) => fetch(...a)): Api {
   }
 
   return {
-    start: (mode) => post('/api/runs', { mode }),
+    start: (mode, who) => post('/api/runs', { mode }, who),
     guess: (runId, guess) => post('/api/runs/guess', { runId, guess }),
     choose: (runId, choice) => post('/api/runs/guess', { runId, choice }),
     giveUp: (runId) => post('/api/runs/give-up', { runId }),

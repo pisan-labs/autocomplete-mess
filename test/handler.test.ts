@@ -68,7 +68,7 @@ describe('starting a run', () => {
     expect(JSON.stringify(r.body)).not.toContain('worth two');
     expect(r.headers.get('cache-control')).toBe('no-store');
     const t = await h.call('POST', '/api/runs', { mode: 'texts-pick' });
-    expect(t.body).toMatchObject({ poolSize: 1, puzzle: { id: 't1' } });
+    expect(t.body).toMatchObject({ poolSize: 1, puzzle: { id: 't2' } });
     expect((t.body.puzzle as { choices: string[] }).choices).toHaveLength(4);
   });
 
@@ -101,6 +101,75 @@ describe('starting a run', () => {
     const h = harness();
     h.deps.kv = { ...h.kv, create: async () => false, get: (k) => h.kv.get(k), replace: (k, v, e) => h.kv.replace(k, v, e), delete: (k) => h.kv.delete(k), keys: (p) => h.kv.keys(p) };
     expect((await h.call('POST', '/api/runs', { mode: 'sayings-type' })).status).toBe(503);
+  });
+});
+
+describe('a new game after earlier ones', () => {
+  async function playThrough(h: ReturnType<typeof harness>, mode: string, token?: string, headers?: Record<string, string>) {
+    const start = await h.call('POST', '/api/runs', token ? { mode, token } : { mode }, headers);
+    const runId = start.body.runId as string;
+    const first = (start.body.puzzle as { id: string }).id;
+    await h.call('POST', '/api/runs/give-up', { runId });
+    return first;
+  }
+
+  it('shows the player sentences they have not been shown, until all have been', async () => {
+    const h = harness();
+    // sayings-type has three sentences; rng 0 picks the first that fits.
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s1');
+    // s1 was shown: the next game skips it, though the streak calls for level 1.
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s2');
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s3');
+    // All three shown: a new cycle starts.
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s1');
+    // Another player, and a player with no token, start from the beginning.
+    expect(await playThrough(h, 'sayings-type', TOKEN_B)).toBe('s1');
+    expect(await playThrough(h, 'sayings-type')).toBe('s1');
+    expect(await playThrough(h, 'sayings-type')).toBe('s1');
+  });
+
+  it('keeps each game’s record apart', async () => {
+    const h = harness();
+    await playThrough(h, 'sayings-type', TOKEN_A);
+    expect(await playThrough(h, 'sayings-pick', TOKEN_A)).toBe('s4');
+    expect(await playThrough(h, 'sayings-pick', TOKEN_A)).toBe('s5');
+  });
+
+  it('counts only finished games: a game left open shows its sentence again later', async () => {
+    const h = harness();
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s1');
+  });
+
+  it('records every sentence of a game that solved some', async () => {
+    const h = harness();
+    const start = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    const runId = start.body.runId as string;
+    const r = await h.call('POST', '/api/runs/guess', { runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
+    expect((r.body.next as { id: string }).id).toBe('s2');
+    await h.call('POST', '/api/runs/guess', { runId, guess: 'wrong' });
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s3');
+  });
+
+  it('follows a signed-in player, and an expired sign-in falls back to the device', async () => {
+    const h = harness();
+    const session = { authorization: 'Bearer good-session-token' };
+    expect(await playThrough(h, 'sayings-type', TOKEN_A, session)).toBe('s1');
+    expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s2');
+    expect(await playThrough(h, 'sayings-type', TOKEN_A, { authorization: 'Bearer expired-session-token' })).toBe('s1');
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s2');
+  });
+
+  it('a device’s record joins the account on sign-in, and Forget me clears it', async () => {
+    const h = harness();
+    const session = { authorization: 'Bearer good-session-token' };
+    await playThrough(h, 'sayings-type', TOKEN_A);
+    await h.call('POST', '/api/me', { token: TOKEN_A }, session);
+    expect(await h.kv.keys('seen/')).toHaveLength(1);
+    expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s2');
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_B }, session)).body).toEqual({ forgotten: true });
+    expect(await h.kv.keys('seen/')).toEqual([]);
+    expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s1');
   });
 });
 

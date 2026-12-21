@@ -11,3 +11,5 @@
 2026-12-21 [decision] Owner: "1 open pr and merge, reviewer can send fixes later / 2 deploy now / 3 yes / 4 yes"; MIT LICENSE added.
 2026-12-21 [code] netlify.toml ignore command fixed: it would have skipped the first deploy (Netlify sets CACHED_COMMIT_REF to COMMIT_REF without cache).
 2026-12-21 [note] Live at autocomplete-mess.hintwise.org: the owner made the Netlify site, PManager attached the domain, the merges deployed; live check passed 11:43Z to 11:47Z.
+2026-12-21 [decision] Owner: Type it and Pick it get separate sentences, and a much bigger set, so neither replaying nor the other game gives an advantage.
+2026-12-21 [code] Each sentence belongs to one game (style field); the server remembers which sentences a player was shown in finished games and serves unseen ones first.

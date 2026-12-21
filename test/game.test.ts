@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  poolOf,
+  seenAfter,
   applyAnswer,
   changedPositions,
   choicesFor,
@@ -18,14 +20,15 @@ import {
 } from '../netlify/functions/lib/game';
 import { normalize } from '../netlify/functions/lib/match';
 
-const P = (id: string, level: 1 | 2 | 3, deck: 'sayings' | 'texts' = 'sayings'): Puzzle => ({
+const P = (id: string, level: 1 | 2 | 3, deck: 'sayings' | 'texts' = 'sayings', style: 'type' | 'pick' = 'type'): Puzzle => ({
   id,
   deck,
+  style,
   level,
   answer: 'A bird in the hand is worth two in the bush',
   mess: 'A bard on the band if worry tow in the brush',
 });
-const pool = [P('a1', 1), P('a2', 1), P('b1', 2), P('c1', 3), P('t1', 1, 'texts')];
+const pool = [P('a1', 1), P('a2', 1), P('b1', 2), P('c1', 3), P('t1', 1, 'texts'), P('k1', 1, 'sayings', 'pick')];
 const first = () => 0;
 const last = () => 0.999;
 const now = new Date('2026-12-21T12:00:00Z');
@@ -37,10 +40,24 @@ describe('levels', () => {
 });
 
 describe('pickNext', () => {
-  const sayings = deckOf(pool, 'sayings');
+  const sayings = poolOf(pool, 'sayings-type');
 
   it('keeps to the deck asked for', () => {
     expect(deckOf(pool, 'texts').map((p) => p.id)).toEqual(['t1']);
+  });
+
+  it('keeps each game to its own sentences: Type it and Pick it never share one', () => {
+    expect(poolOf(pool, 'sayings-type').map((p) => p.id)).toEqual(['a1', 'a2', 'b1', 'c1']);
+    expect(poolOf(pool, 'sayings-pick').map((p) => p.id)).toEqual(['k1']);
+    expect(poolOf(pool, 'texts-pick')).toEqual([]);
+  });
+
+  it('prefers sentences the player was not shown in earlier games, while any are left', () => {
+    expect(pickNext(sayings, [], 0, first, ['a1'])?.id).toBe('a2');
+    // Level 1 all shown before: an unshown sentence of another level beats a repeat.
+    expect(pickNext(sayings, [], 0, first, ['a1', 'a2'])?.id).toBe('b1');
+    // Everything shown before: repeats are allowed again, never within the run.
+    expect(pickNext(sayings, ['a1'], 0, first, ['a1', 'a2', 'b1', 'c1'])?.id).toBe('a2');
   });
 
   it('picks from the level the streak calls for', () => {
@@ -62,6 +79,16 @@ describe('pickNext', () => {
 
   it('answers null when every sentence has been seen', () => {
     expect(pickNext(sayings, ['a1', 'a2', 'b1', 'c1'], 3, first)).toBeNull();
+  });
+});
+
+describe('the record of sentences shown', () => {
+  it('adds a run’s sentences without repeats', () => {
+    expect(seenAfter(['a', 'b'], ['b', 'c'], 10)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('starts a new cycle from this run’s once the whole pool has been shown', () => {
+    expect(seenAfter(['a', 'b', 'c'], ['d', 'd'], 4)).toEqual(['d']);
   });
 });
 
@@ -101,7 +128,7 @@ describe('Pick it choices', () => {
   }
 
   it('still finds three when a sentence has only three changed words', () => {
-    const p: Puzzle = { id: 'p', deck: 'sayings', level: 1, answer: 'Practice makes perfect', mess: 'Practical males prefect' };
+    const p: Puzzle = { id: 'p', deck: 'sayings', style: 'pick', level: 1, answer: 'Practice makes perfect', mess: 'Practical males prefect' };
     const decoys = decoysFor(p, first);
     expect(new Set(decoys).size).toBe(3);
     expect(decoys).not.toContain(p.answer);

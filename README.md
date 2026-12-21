@@ -1,6 +1,6 @@
 # Autocomplete Mess
 
-**https://autocomplete-mess.hintwise.org** (not live yet: see DEPLOY.md)
+**https://autocomplete-mess.hintwise.org**
 
 Autocorrect got to the message first. Each round shows a sentence in which
 most of the words were swapped for wrong ones, like

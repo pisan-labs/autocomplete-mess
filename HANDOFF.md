@@ -4,9 +4,11 @@ From the owner-started working session that built the app (CHARTER.md,
 Boundaries, Working sessions outside the roles), 21 December 2026.
 
 **In one line:** the app is live at https://autocomplete-mess.hintwise.org,
-merged and deployed on the owner's word before any review. The review, the
-analytics registration and sign-in come next. Everything a first deploy needs is in the repository; nothing
-has been created on Netlify, in DNS or in Supabase.
+merged and deployed on the owner's word before any review. The review of
+main (round 1, `projects/autocomplete-mess/build/review-main-r1.md` in
+hintwise-workflow) found no blocker; its live findings are fixed on a branch
+(section 10). The analytics registration and sign-in come next. The Netlify
+site and its domain exist (21 December); nothing was created in Supabase.
 
 ## 1. The app
 
@@ -18,8 +20,9 @@ has been created on Netlify, in DNS or in Supabase.
   (532), Texts · Pick it (529); 1,949 in all, none in two games (the owner,
   21 December: "the sentences for multiple choice and type it should be
   separate", and "Much bigger set of sentences so restarting the game does not
-  give you advantage"). A player is not shown a sentence again in a game until
-  they have been shown them all.
+  give you advantage"). A sentence counts as shown the moment it is served,
+  and is not shown to that player again in that game until every sentence of
+  its level has been.
 - **Option B:** its own repository, `pisan-labs/autocomplete-mess` (public;
   the slug, the repository and the address match). A Netlify site with one
   function (`/api/*`), a scheduled cleanup function, and Netlify Blobs (store
@@ -146,7 +149,7 @@ npm run check     # lint, typecheck, unit tests with coverage, build
 npm run e2e       # Playwright against the production build
 ```
 
-Nothing is live yet. DEPLOY.md has the first deploy and the live check.
+The app is live. DEPLOY.md has the deploy steps and the live check.
 
 ## 7. Not done, or not checked
 
@@ -157,6 +160,13 @@ Nothing is live yet. DEPLOY.md has the first deploy and the live check.
 - **The `ignore` command** in `netlify.toml` (skip builds that change no
   input) has not run on Netlify.
 - **`npm run remove-name`** has not run against a live store.
+- **Listing by prefix, and simultaneous conditional writes, on real Blobs.**
+  `test/blobs-server.test.ts` runs the real Blobs client against
+  `@netlify/blobs`' local server, but that server returns nothing for a list
+  with a prefix (its signed URL gains a second "?") and does not check etags
+  atomically. So the cleanup's listing and the counters under a burst are
+  tested on MemoryKV only. The hourly cleanup's log line (removed counts, and
+  "left" when time runs out) is the first live sign that listing works.
 - **Sign-in** has never talked to the live auth service from this app.
 - **The analytics events** (`start`, `end` with a streak band, `score`) have not
   been seen in the events table.
@@ -172,14 +182,13 @@ Nothing is live yet. DEPLOY.md has the first deploy and the live check.
    names; (c) a gateway row with no model use only to pass the check.
    Recommendation: (a) now, (b) when a second app without the gateway needs an
    admin page; not (c), which bends the gateway's meaning.
-2. **First deploy, for the owner (T3).** The owner imports the repository in
-   Netlify with previews off; PManager attaches the domain and registers
-   analytics, each at the approval gate (DEPLOY.md). Recommendation: after a
-   fresh Reviewer's APPROVE.
+2. **First deploy: done.** The owner created the site and PManager attached
+   the domain on 21 December; the app was deployed on the owner's word
+   ("2 deploy now") before any review.
 3. **Sign-in allow-list, for the owner (T3: a shared setting).** Add
    `autocomplete-mess` to `EXTERNAL_APP_LABELS` and redeploy `sign-in-link` and
-   `delete-account`. Recommendation: with the first deploy, so the switch can
-   follow in a small pull request.
+   `delete-account` (pisanuw/claude-built-apps#114 is open for the first part).
+   Switching sign-in on waits also for AM.10 and AM.16 (section 10).
 4. **Account deletion elsewhere, for PManager.** A deletion started from
    another HintWise app does not reach this app's Blobs (platform.md, "Data a
    HintWise app keeps outside this project ... is not covered yet"): a name and
@@ -195,3 +204,34 @@ Nothing is live yet. DEPLOY.md has the first deploy and the live check.
   they are copyrighted).
 - A daily challenge: the same five sentences for everyone that day.
 - A share line after a game ("I fixed 12 autocorrect messes in a row").
+
+## 10. Review of main, round 1: what the fix branch changes
+
+The review (`projects/autocomplete-mess/build/review-main-r1.md` in
+hintwise-workflow) gave CHANGES: no blocker, 7 majors, 13 minors. AM.1 to AM.7
+are named here by id only until their fixes are released; the review file has
+the details.
+
+- **Fixed:** AM.1 (major), AM.2 (major), AM.3 (major), AM.4, AM.5, AM.6, AM.7
+  (minor); AM.8 and AM.9 (major: the hourly counters are keyed with a random
+  value made for each hour and deleted with it; the cleanup runs hourly, in
+  batches, counters first, within 20 seconds; the page says what is counted);
+  AM.11, AM.12, AM.14 (Forget me says when nothing was stored, ends the game on
+  screen; Download my data saves everything, from a read-only `/api/mine`);
+  AM.17 and AM.18 (major and minor: a sentence counts as shown when it is
+  served; the level comes first, each level its own cycle); AM.19 (these
+  documents); and part of AM.20 (tests for each of the above).
+- **Decided here, open to change:** AM.18 as level first, one cycle per level
+  (the owner was asked; this was the recommendation). Pick it's wrong choices
+  are now made by `npm run decoys` and stored in `data/*.json` (data/README.md).
+  Weekly boards are kept two weeks, not eight (only this week's is shown).
+- **Still open, before sign-in is switched on:** AM.10 (a device not merged
+  into the account at sign-in), AM.15 (Delete my account: a decision for the
+  owner and PManager), AM.16 (the moments before the sign-in code loads; a
+  bearer of the wrong shape).
+- **Still open, for a decision:** AM.13, how long unused records (a name,
+  streaks, sentences shown) are kept; the recommendation is twelve months, said
+  on the page.
+- **Known limit:** some wrong choices in Pick it make sense on their own
+  ("Can you help me more on Saturday" beside "move"); the mess beside them, and
+  knowing the saying, still decide it.

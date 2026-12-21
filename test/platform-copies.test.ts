@@ -133,6 +133,12 @@ describe('netlify.toml', () => {
     expect(toml).toContain('Referrer-Policy = "strict-origin"');
     expect(toml).toContain('X-Content-Type-Options = "nosniff"');
   });
+
+  it('moves the host’s own name for the site to its address, page and API alike (AM.7)', () => {
+    expect(toml).toMatch(
+      /\[\[redirects\]\]\s+from = "https:\/\/autocomplete-mess\.netlify\.app\/\*"\s+to = "https:\/\/autocomplete-mess\.hintwise\.org\/:splat"\s+status = 301\s+force = true/,
+    );
+  });
 });
 
 describe('the ignore command in netlify.toml', () => {

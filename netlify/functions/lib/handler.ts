@@ -9,7 +9,9 @@
  *   POST /api/me              { token? }                   the player's name and best streaks;
  *                                                          signed in, it first moves this device's
  *                                                          streaks to the account (adopt)
- *   POST /api/forget          { token? }                   remove this player everywhere
+ *   POST /api/mine            { token? }                   everything stored for this player, read only
+ *   POST /api/forget          { token?, runId? }           remove this player everywhere, and end
+ *                                                          their open game
  *   GET  /api/board?mode=&period=all|week                  a leaderboard, top 20
  *
  * Who the player is: a signed-in player sends their HintWise session as
@@ -28,6 +30,7 @@ import {
   type BoardResponse,
   type ForgetResult,
   type MeResult,
+  type MineResult,
   type Mode,
   type Period,
   type ScoreResult,
@@ -64,7 +67,8 @@ export { STARTS_PER_HOUR } from './limits';
 export function json(status: number, body: unknown, cache = 'no-store'): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': cache },
+    // Netlify's [[headers]] rules cover the files it serves, not a function's answers, so the API says it here.
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': cache, 'x-robots-tag': 'noindex' },
   });
 }
 
@@ -120,7 +124,7 @@ export async function readBody(req: Request): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
-type Route = 'start' | 'guess' | 'give-up' | 'score' | 'me' | 'forget' | 'board';
+type Route = 'start' | 'guess' | 'give-up' | 'score' | 'me' | 'mine' | 'forget' | 'board';
 
 const ROUTES: Readonly<Record<string, { route: Route; method: 'GET' | 'POST' }>> = {
   '/api/runs': { route: 'start', method: 'POST' },
@@ -128,6 +132,7 @@ const ROUTES: Readonly<Record<string, { route: Route; method: 'GET' | 'POST' }>>
   '/api/runs/give-up': { route: 'give-up', method: 'POST' },
   '/api/scores': { route: 'score', method: 'POST' },
   '/api/me': { route: 'me', method: 'POST' },
+  '/api/mine': { route: 'mine', method: 'POST' },
   '/api/forget': { route: 'forget', method: 'POST' },
   '/api/board': { route: 'board', method: 'GET' },
 };
@@ -152,6 +157,8 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
         return await score(req, body, deps);
       case 'me':
         return await me(req, body, deps);
+      case 'mine':
+        return await mine(req, body, deps);
       case 'forget':
         return await forget(req, body, deps);
     }
@@ -506,9 +513,53 @@ function boardsKept(now: Date): string[] {
   return MODES.flatMap((mode) => [boardKey(mode, 'all', ''), ...[...weeks].map((w) => boardKey(mode, 'week', w))]);
 }
 
-async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
+/**
+ * Everything stored for this player, for Download my data (review of main,
+ * AM.14): the record with its dates, the sentences shown in each game (by
+ * id: an id names a sentence in the game's list, and is not the sentence),
+ * and each board entry with its time. It changes nothing: signing in merges
+ * on /api/me, never here.
+ */
+async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   await slowDownOther(deps);
   const player = await identify(req, body, deps);
+  const hit = await deps.kv.get(`player/${player}`);
+  const record = asPlayer(hit?.value);
+  const shown: MineResult['shown'] = {};
+  for (const mode of MODES) {
+    const ids = idsOf((await deps.kv.get(seenKey(player, mode)))?.value);
+    if (ids.length) shown[mode] = ids;
+  }
+  const entries: MineResult['entries'] = [];
+  if (record) {
+    for (const key of boardsKept(deps.now())) {
+      const board = (await deps.kv.get(key))?.value;
+      const mineHere = asBoard(board).entries.find((e) => e.player === player);
+      if (!mineHere) continue;
+      const [, mode, period, week] = key.split('/') as [string, Mode, 'all' | 'week', string | undefined];
+      entries.push({ mode, period, ...(week ? { week } : {}), name: mineHere.name, best: mineHere.best, at: mineHere.at, rank: rankOf(board, player) });
+    }
+  }
+  const out: MineResult = {
+    name: record ? record.name : null,
+    best: record ? record.best : {},
+    createdAt: record ? record.createdAt : null,
+    updatedAt: record ? record.updatedAt : null,
+    shown,
+    entries,
+  };
+  return json(200, out);
+}
+
+async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  await slowDownOther(deps);
+  const { player, device } = await whoIs(req, body, deps);
+  // The game on screen ends here: it would otherwise write the record of sentences shown again (AM.12).
+  const openRun = runKey(body.runId);
+  if (openRun) {
+    const hit = await deps.kv.get(openRun);
+    if (hit && isRun(hit.value) && hit.value.player && (hit.value.player === player || hit.value.player === device)) await deps.kv.delete(openRun);
+  }
   const recordKey = `player/${player}`;
   const record = await deps.kv.get(recordKey);
   const held = asPlayer(record?.value);

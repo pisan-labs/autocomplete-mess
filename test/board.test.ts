@@ -65,7 +65,7 @@ describe('the public view', () => {
   it('shows the top 20, ranked, without player ids', () => {
     const r = ranked(b);
     expect(r).toHaveLength(20);
-    expect(r[0]).toEqual({ rank: 1, name: 'P0', best: 30, at: '2026-12-21T10:00:00Z' });
+    expect(r[0]).toEqual({ rank: 1, name: 'P0', best: 30 });
     expect(JSON.stringify(r)).not.toContain('player');
   });
 

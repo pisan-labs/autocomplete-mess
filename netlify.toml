@@ -37,7 +37,13 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
-[[headers]]
-  for = "/api/*"
-  [headers.values]
-    X-Robots-Tag = "noindex"
+# The API sends X-Robots-Tag itself (netlify/functions/lib/handler.ts):
+# these rules do not reach a function's answers.
+
+# One address for the game: the host's own name for the site moves to it, so
+# there is one set of players, each with one browser code (review of main, AM.7).
+[[redirects]]
+  from = "https://autocomplete-mess.netlify.app/*"
+  to = "https://autocomplete-mess.hintwise.org/:splat"
+  status = 301
+  force = true

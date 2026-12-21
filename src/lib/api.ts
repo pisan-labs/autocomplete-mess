@@ -1,5 +1,5 @@
 /** The browser's side of the game API (netlify/functions/lib/handler.ts). */
-import type { BoardResponse, ForgetResult, GuessResponse, MeResult, Mode, Period, ScoreResult, StartResponse } from '../shared/api';
+import type { BoardResponse, ForgetResult, GuessResponse, MeResult, MineResult, Mode, Period, ScoreResult, StartResponse } from '../shared/api';
 
 /** Who is asking: the device token always; the HintWise session when signed in. */
 export interface Identity {
@@ -28,8 +28,12 @@ export interface Api {
   giveUp(runId: string): Promise<GuessResponse>;
   score(runId: string, name: string, who: Identity): Promise<ScoreResult>;
   me(who: Identity): Promise<MeResult>;
-  forget(who: Identity): Promise<ForgetResult>;
-  board(mode: Mode, period: Period): Promise<BoardResponse>;
+  /** Everything stored for the player, read only (Download my data). */
+  mine(who: Identity): Promise<MineResult>;
+  /** `runId`: the game on screen, which ends with it. */
+  forget(who: Identity, runId?: string | null): Promise<ForgetResult>;
+  /** `fresh` skips any cached copy: after the player's own change, they must see it. */
+  board(mode: Mode, period: Period, fresh?: boolean): Promise<BoardResponse>;
 }
 
 export function httpApi(send: typeof fetch = (...a) => fetch(...a)): Api {
@@ -68,8 +72,13 @@ export function httpApi(send: typeof fetch = (...a) => fetch(...a)): Api {
     giveUp: (runId) => post('/api/runs/give-up', { runId }),
     score: (runId, name, who) => post('/api/scores', { runId, name }, who),
     me: (who) => post('/api/me', {}, who),
-    forget: (who) => post('/api/forget', {}, who),
-    board: (mode, period) =>
-      call(`/api/board?mode=${encodeURIComponent(mode)}&period=${period}`, { method: 'GET', headers: { accept: 'application/json' } }),
+    mine: (who) => post('/api/mine', {}, who),
+    forget: (who, runId) => post('/api/forget', runId ? { runId } : {}, who),
+    board: (mode, period, fresh = false) =>
+      call(`/api/board?mode=${encodeURIComponent(mode)}&period=${period}`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        ...(fresh ? { cache: 'no-store' as const } : {}),
+      }),
   };
 }

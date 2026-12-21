@@ -269,12 +269,12 @@ describe('the game page', () => {
     expect(text('board-status')).toBe('No streaks yet. Be the first!');
   });
 
-  it('Download my data saves the name and best streaks as JSON', async () => {
+  it('Download my data saves everything stored: name, streaks, dates, sentences shown and board entries (AM.14)', async () => {
     const files: [string, string][] = [];
     const { local } = setup({ download: (f, t) => void files.push([f, t]) });
     click('export');
     await vi.waitFor(() => expect(text('forget-status')).toBe('Downloaded. Nothing is stored for you yet.'));
-    expect(JSON.parse(files[0][1])).toMatchObject({ player: 'this device', name: null, bestStreaks: {} });
+    expect(JSON.parse(files[0][1])).toMatchObject({ player: 'this browser', name: null, bestStreaks: {}, boardEntries: [] });
 
     local.setName('Ada');
     await startGame('texts', 'type');
@@ -282,14 +282,23 @@ describe('the game page', () => {
     await vi.waitFor(() => expect(visible('over')).toBe(true));
     await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board/));
     click('export');
-    await vi.waitFor(() => expect(text('forget-status')).toBe('Downloaded: your name and best streaks.'));
+    await vi.waitFor(() => expect(text('forget-status')).toBe('Downloaded: everything stored for you.'));
     expect(files[1][0]).toBe('autocomplete-mess-my-data.json');
-    expect(JSON.parse(files[1][1])).toMatchObject({ name: 'Ada', bestStreaks: { 'Texts · Type it': 1 } });
+    expect(JSON.parse(files[1][1])).toMatchObject({
+      name: 'Ada',
+      bestStreaks: { 'Texts · Type it': 1 },
+      recordMadeAt: '2026-12-21T12:00:00.000Z',
+      sentencesShown: { 'Texts · Type it': { count: 1, ids: ['t1'] } },
+      boardEntries: [
+        { game: 'Texts · Type it', board: 'all time', name: 'Ada', streak: 1, place: 1 },
+        { game: 'Texts · Type it', board: 'week 2026-W52', name: 'Ada', streak: 1, place: 1 },
+      ],
+    });
   });
 
   it('says so when the data cannot be fetched, and saves with a link by default', async () => {
     const h = harness();
-    setup({ api: { ...routed(h), me: async () => Promise.reject(new ApiError(503, 'store', 'Storage is down.')) } }, h);
+    setup({ api: { ...routed(h), mine: async () => Promise.reject(new ApiError(503, 'store', 'Storage is down.')) } }, h);
     click('export');
     await vi.waitFor(() => expect(text('forget-status')).toBe('Storage is down.'));
     // The default saver: a temporary link to a blob.
@@ -301,6 +310,35 @@ describe('the game page', () => {
     click('export');
     await vi.waitFor(() => expect(clicked).toHaveBeenCalled());
     expect(created).toHaveBeenCalled();
+  });
+
+  it('says so when Forget me finds nothing stored for this browser (AM.11)', async () => {
+    setup();
+    click('forget');
+    click('forget-yes');
+    await vi.waitFor(() => expect(text('forget-status')).toMatch(/^Nothing was stored for this browser/));
+    expect(text('forget-status')).toMatch(/another device or browser/);
+  });
+
+  it('Forget me during a game ends it, and the board is fetched past any cached copy (AM.12, AM.7)', async () => {
+    const h = harness();
+    const asked: RequestInit[] = [];
+    const api = httpApi((async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).startsWith('/api/board')) asked.push(init ?? {});
+      return handle(new Request(`http://localhost${String(url)}`, init), h.deps);
+    }) as typeof fetch);
+    setup({ api }, h);
+    await startGame('sayings', 'type');
+    expect(await h.kv.keys('run/')).toHaveLength(1);
+    click('forget');
+    click('forget-yes');
+    await vi.waitFor(() => expect(text('forget-status')).toMatch(/^(Done|Nothing)/));
+    expect(await h.kv.keys('run/')).toEqual([]);
+    expect(await h.kv.keys('seen/')).toEqual([]);
+    expect(visible('setup')).toBe(true);
+    expect(visible('play')).toBe(false);
+    expect(asked.at(-1)?.cache).toBe('no-store');
+    expect(asked[0]?.cache).toBeUndefined();
   });
 
   it('keeps the confirmation open when forgetting fails', async () => {

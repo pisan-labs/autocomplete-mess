@@ -39,9 +39,9 @@ no head start.
   with your HintWise account (once sign-in is switched on), the account is
   used instead, so your name and streaks follow you to any device. The board
   never shows your email.
-- **Games in progress:** which sentences you have seen and your streak, kept on
-  the server so that answers never reach your browser early. Unfinished games
-  are deleted after two days. What you type as guesses is not kept.
+- **Games:** which sentences you have seen and your streak, kept on the
+  server so that answers never reach your browser early. Games, finished or
+  not, are deleted after two days. What you type as guesses is not kept.
 - **Sentences you have been shown** in each game, so your next game gives you
   new ones.
 - **To limit abuse,** the games your browser (or account) and your internet
@@ -53,9 +53,13 @@ no head start.
 - Everything is kept in Netlify Blobs, the storage of the site’s host.
 - Visits are counted without cookies by HintWise’s own analytics.
 
-**Download my data** saves your name and best streaks. **Forget me** removes
-your name and streaks from every board at once, and the record of sentences
-you have been shown. Signed in, **Delete my
+**Download my data** saves all of it: your name, best streaks, when your
+record was made and changed, the sentences you have been shown (by id), and
+each of your board entries with when you set it. **Forget me** removes your
+name and streaks from every board at once, and the record of sentences you
+have been shown, and ends a game you have open. If nothing was stored for
+this browser, it says so: a name put on the board from another device has to
+be removed there. Signed in, **Delete my
 account** also removes them before deleting your HintWise account.
 
 ## One honest limitation

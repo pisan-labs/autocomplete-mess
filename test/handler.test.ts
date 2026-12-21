@@ -69,6 +69,7 @@ describe('starting a run', () => {
     expect(r.body).toMatchObject({ mode: 'sayings-type', streak: 0, poolSize: 3, puzzle: { id: 's1', words: 11, level: 1 } });
     expect(JSON.stringify(r.body)).not.toContain('worth two');
     expect(r.headers.get('cache-control')).toBe('no-store');
+    expect(r.headers.get('x-robots-tag')).toBe('noindex');
     const t = await h.call('POST', '/api/runs', { mode: 'texts-pick', token: TOKEN_A });
     expect(t.body).toMatchObject({ poolSize: 1, puzzle: { id: 't2' } });
     expect((t.body.puzzle as { choices: string[] }).choices).toHaveLength(4);
@@ -347,7 +348,7 @@ describe('scores', () => {
     const r = await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: '  Ada   L ' });
     expect(r.status).toBe(200);
     expect(r.body).toMatchObject({ mode: 'sayings-type', name: 'Ada L', streak: 2, best: 2, rank: 1, weekRank: 1, week: '2026-W52' });
-    expect(r.body.board).toEqual([{ rank: 1, name: 'Ada L', best: 2, at: '2026-12-21T12:00:00.000Z' }]);
+    expect(r.body.board).toEqual([{ rank: 1, name: 'Ada L', best: 2 }]);
     const all = await h.call('GET', '/api/board?mode=sayings-type&period=all');
     expect(all.body.entries).toEqual(r.body.board);
     expect(all.headers.get('cache-control')).toBe('public, max-age=10');
@@ -522,7 +523,7 @@ describe('signed-in players', () => {
     const me = await h.call('POST', '/api/me', { token: TOKEN_A }, session);
     expect(me.body).toEqual({ name: 'Bea', best: { 'sayings-type': 3 } });
     expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toEqual([
-      { rank: 1, name: 'Bea', best: 3, at: '2026-12-21T12:00:00.000Z' },
+      { rank: 1, name: 'Bea', best: 3 },
     ]);
     expect(await h.kv.get('name/ada')).toBeNull();
     // Nothing more to adopt the second time.
@@ -570,8 +571,50 @@ describe('forget me', () => {
     expect(read.filter((k) => k.includes('board'))).toEqual([]);
   });
 
+  it('ends the game on screen when its runId comes along, and only the player’s own', async () => {
+    const h = harness();
+    const mine = (await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A })).body.runId as string;
+    const theirs = (await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_B })).body.runId as string;
+    await h.call('POST', '/api/forget', { token: TOKEN_A, runId: theirs });
+    expect((await h.call('POST', '/api/runs/give-up', { runId: theirs })).status).toBe(200);
+    await h.call('POST', '/api/forget', { token: TOKEN_A, runId: mine });
+    expect((await h.call('POST', '/api/runs/give-up', { runId: mine })).body.error).toBe('run-not-found');
+    // Nothing brings the record back.
+    expect(await h.kv.keys(`seen/${await sha256Hex(`player:${TOKEN_A}`)}/`)).toEqual([]);
+  });
+
   it('needs a token', async () => {
     expect((await harness().call('POST', '/api/forget', {})).body.error).toBe('bad-token');
+  });
+});
+
+describe('my data', () => {
+  it('gives everything stored for the player, and changes nothing (AM.14)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), token: TOKEN_A, name: 'Ada' });
+    const before = await h.kv.keys('');
+    const r = await h.call('POST', '/api/mine', { token: TOKEN_A });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({
+      name: 'Ada',
+      best: { 'sayings-type': 2 },
+      createdAt: '2026-12-21T12:00:00.000Z',
+      updatedAt: '2026-12-21T12:00:00.000Z',
+      shown: { 'sayings-type': ['s1', 's2', 's3'] },
+      entries: [
+        { mode: 'sayings-type', period: 'all', name: 'Ada', best: 2, at: '2026-12-21T12:00:00.000Z', rank: 1 },
+        { mode: 'sayings-type', period: 'week', week: '2026-W52', name: 'Ada', best: 2, at: '2026-12-21T12:00:00.000Z', rank: 1 },
+      ],
+    });
+    expect(await h.kv.keys('')).toEqual(before);
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, shown: {}, entries: [] });
+  });
+
+  it('does not merge a device into the account, as /api/me does', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_A, name: 'Ada' });
+    await h.call('POST', '/api/mine', { token: TOKEN_A }, { authorization: 'Bearer good-session-token' });
+    expect(await h.kv.get(`player/${await sha256Hex(`player:${TOKEN_A}`)}`)).not.toBeNull();
   });
 });
 

@@ -53,13 +53,15 @@ no head start.
 - Everything is kept in Netlify Blobs, the storage of the site’s host.
 - Visits are counted without cookies by HintWise’s own analytics.
 
-**Download my data** saves all of it: your name, best streaks, when your
-record was made and changed, the sentences you have been shown (by id), and
-each of your board entries with when you set it. **Forget me** removes your
+**Download my data** saves all of it except the games of the last two days
+and this hour's counts: your name, best streaks, when your record was made and
+changed, the sentences you have been shown (by id), and each of your board
+entries with when you set it. **Forget me** removes your
 name and streaks from every board at once, and the record of sentences you
-have been shown, and ends a game you have open. If nothing was stored for
-this browser, it says so: a name put on the board from another device has to
-be removed there. Signed in, **Delete my
+have been shown, and ends the game on screen (a game left open in another tab
+can still be finished, but it no longer records anything). When this browser
+had no name on the board, it says so: a name put on the board from another
+device has to be removed there. Signed in, **Delete my
 account** also removes them before deleting your HintWise account.
 
 ## One honest limitation
@@ -69,7 +71,9 @@ has hundreds of sentences and does not repeat one for you until you have seen
 every sentence of its level, but someone who plays a great deal will still
 start to remember them, and a determined cheat could collect them. Names are
 checked against a word filter and the site’s owner removes anything it misses,
-but a name is not verified unless its holder signs in.
+but a name is not verified unless its holder signs in. In Pick it, a script
+that always picks the choice with the commonest words is right a little more
+than one time in three, where guessing is right one time in four.
 
 ## For developers
 

@@ -235,3 +235,41 @@ the details.
 - **Known limit:** some wrong choices in Pick it make sense on their own
   ("Can you help me more on Saturday" beside "move"); the mess beside them, and
   knowing the saying, still decide it.
+
+### Round 2 (`projects/autocomplete-mess/build/review-fixes-r2.md`)
+
+CHANGES: one major, AM.21 (named here by id only until released), and
+eleven minors, AM.22 to AM.32. All are addressed on the branch:
+
+- **AM.21 (major), AM.23 (minor):** fixed; details after release.
+- **AM.22:** a retry finishes a rename the first send did not reach (the
+  name before the game is kept on the run); a rename also covers this
+  week's board of a game that ended last week.
+- **AM.24:** a failed write of the record of sentences shown no longer turns
+  a right answer into an error; the run keeps its own copy.
+- **AM.25:** a level's cycle restarts only when the pick found nothing new,
+  not because another game of the mode recorded the sentence first.
+- **AM.26, AM.27:** an address's counts are spread over eight keys (a flood of
+  200 at a time now stops at the limit, in tests); names on the board have
+  their own count at the games' limit; the hour's random value is read before
+  it is made; the log names only the kind of counter.
+- **AM.28:** the wrong choices weigh how common words are in the game's own
+  text; "the commonest words" now finds the answer about 37 to 39 times in a
+  hundred (chance 25; it was 54 to 67). Pinned in `test/pick-fair.test.ts`,
+  and said in data/README.md and the README. Not at chance: the right word is
+  often an everyday one, and few words as common lie near its mess word.
+- **AM.29:** the cleanup deletes the hour's random value before its counters,
+  starts no listing after its budget, and a test pins `@hourly`.
+- **AM.30:** the page and README say what is counted, what Download my data
+  leaves out (the games of the last two days), and what Forget me reaches; a
+  game open in another tab no longer writes the record back; Forget me tells
+  "no name on the board" apart from "nothing stored", and sends back the board
+  shown, so Netlify's edge copy cannot show the name still there.
+- **AM.31:** DEPLOY.md's live check sends a token, and removes its record.
+- **AM.32:** SCOWL's notice in data/README.md, and its whole notice file
+  (WordNet's licence among them) as `data/SCOWL-Copyright.txt`.
+- **Left from round 1, as the review lists them:** AM.5's case of a name
+  reserved when a score failed before the record was written and the player
+  then used Forget me; AM.6's look-alikes beyond Latin, Cyrillic and Greek
+  (`admın`, `ɑdmin`) and a name key that does not fold them.
+

@@ -22,3 +22,8 @@
 2026-12-21 [code] AM.3 to AM.7 fixed (details after release); remove-name gains --allow; a game goes on the week it ended in.
 2026-12-21 [code] AM.11, AM.12, AM.14: Forget me says when nothing was stored and ends the open game; Download my data saves everything, from read-only /api/mine.
 2026-12-21 [note] @netlify/blobs' local server lists nothing for a prefix and checks etags non-atomically; test/blobs-server.test.ts covers what it can.
+2026-12-21 [note] Review round 2 of the fix branch (review-fixes-r2.md): CHANGES, one major (AM.21) and eleven minors; the owner: "open pr, merge and deploy after reviewer passes".
+2026-12-21 [code] AM.21, AM.23 fixed (details after release); AM.22, AM.24, AM.25: retries finish renames, a failed record write keeps the answer, level cycles restart only on the pick's word.
+2026-12-21 [code] AM.26, AM.27, AM.29: counters over eight keys, scores counted like games, salt read first and deleted first, no listing past the cleanup's budget, @hourly pinned.
+2026-12-21 [code] AM.28: Pick it's choices weigh commonness in the game's own text; the commonest-words rule falls from 0.54-0.67 to about 0.38, pinned in the test and said in the docs.
+2026-12-21 [doc] AM.30, AM.31, AM.32: privacy sentences, Forget me's answer and board, the live check's token, SCOWL's notice and its whole file in data/.

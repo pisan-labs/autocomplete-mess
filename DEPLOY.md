@@ -43,9 +43,17 @@ curl -s https://autocomplete-mess.hintwise.org/ | grep -c data-site-footer
 prints `1`.
 
 ```bash
-curl -s -X POST https://autocomplete-mess.hintwise.org/api/runs -H 'content-type: application/json' -d '{"mode":"sayings-type"}'
+curl -s -X POST https://autocomplete-mess.hintwise.org/api/runs -H 'content-type: application/json' -d '{"mode":"sayings-type","token":"LiveCheckLiveCheckLiveCheckLiveCheckLiveChe"}'
 ```
-answers 201 with a `runId` and a `puzzle`, and no answer in it.
+answers 201 with a `runId` and a `puzzle`, and no answer in it. The token is
+any 43 letters, digits, `-` or `_` (a browser makes a random one); without a
+token, a start answers 400 `bad-token`. The check leaves that token a record
+of one sentence shown: remove it with
+
+```bash
+curl -s -X POST https://autocomplete-mess.hintwise.org/api/forget -H 'content-type: application/json' -d '{"token":"LiveCheckLiveCheckLiveCheckLiveCheckLiveChe"}'
+```
+which answers 200 with `"forgotten":true`.
 
 ```bash
 curl -s 'https://autocomplete-mess.hintwise.org/api/board?mode=sayings-type&period=week'

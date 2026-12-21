@@ -59,6 +59,29 @@ describe('names', () => {
     expect(nameProblem("O'Neil-Smith")).toBeNull();
   });
 
+  // Review of main, AM.6.
+  it('refuses a name that shows as blank', () => {
+    for (const blank of ['\u3164\u3164', 'Ada\u200B', '\u115F\u1160ab', 'a\uFFA0b', 'Ada\u2060Lovelace']) expect(nameProblem(blank), JSON.stringify(blank)).toMatch(/can be seen/);
+  });
+
+  it('refuses Latin, Cyrillic and Greek letters mixed in one name, which pass for one another', () => {
+    expect(nameProblem('\u0410dmin')).toMatch(/one alphabet/); // Cyrillic А
+    expect(nameProblem('H\u0456ntW\u0456se')).toMatch(/one alphabet/); // Cyrillic і
+    expect(nameProblem('\u0391da')).toMatch(/one alphabet/); // Greek Α
+    expect(nameProblem('Мария')).toBeNull();
+    expect(nameProblem('Σοφία')).toBeNull();
+    expect(nameProblem('さくら 桜')).toBeNull();
+  });
+
+  it('takes names whose vowel signs are marks, and no stray marks', () => {
+    expect(nameProblem('नमस्ते')).toBeNull();
+    expect(nameProblem('สวัสดี')).toBeNull();
+    expect(nameKey('नमस्ते')).not.toBe(nameKey('नमस्त'));
+    expect(nameProblem('A\u0332da')).toMatch(/letters, numbers/); // a mark under a Latin letter
+    expect(nameProblem('\u0301ab')).toMatch(/letters, numbers/); // a mark with no letter
+    expect(nameProblem('क\u093e\u093e\u093e')).toMatch(/letters, numbers/); // three in a row
+  });
+
   it('counts names the same when only case, spaces or punctuation differ', () => {
     expect(nameKey('Ada L')).toBe(nameKey('ada-l'));
     expect(nameKey('Ada L')).not.toBe(nameKey('Ada M'));
@@ -73,6 +96,16 @@ describe('the word filter', () => {
 
   it('lets through innocent names that contain a blocked word', () => {
     for (const ok of ['Analyst', 'Canal Boat', 'Torpedo', 'Fukuoka', 'Swank', 'Dickens', 'Hancock', 'Peacock', 'Spicy', 'Cassie', 'Classic', 'Therapist', 'Ada'])
+      expect(isBlockedName(ok), ok).toBe(false);
+  });
+
+  it('blocks names that pass for the people running the game, inside longer names too (AM.6)', () => {
+    for (const bad of ['HintWiseOfficial', 'TheAdmin', 'Admin1', 'Adm1n', 'SiteOwner', 'Mod1', 'M0d', 'Team Staff', 'Unofficial', 'HintWiseFan', 'Аԁміn'])
+      expect(isBlockedName(bad), bad).toBe(true);
+  });
+
+  it('still lets through innocent names with those letters inside', () => {
+    for (const ok of ['Badminton', 'Modest', 'Model T', 'Downer', 'Supporter', 'Commodore', 'Staffie', 'Ownership'])
       expect(isBlockedName(ok), ok).toBe(false);
   });
 });

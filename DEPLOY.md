@@ -84,10 +84,17 @@ npm ci
 NETLIFY_SITE_ID=<the site's id> NETLIFY_AUTH_TOKEN=<a Netlify personal access token> npm run remove-name -- "The Name"
 ```
 
-It frees the name, takes it off every board, and clears it from its holder's
-record so their next score asks for a new one. The logic is tested
-(`test/moderate.test.ts`); the script itself has not been run against a live
-store, because none exists yet. Never paste the token into a chat or a file.
+It takes the name off every board, clears it from its holder's record so
+their next score asks for a new one, and keeps the name refused, for its
+holder and for anyone else. To let a removed name be used again:
+
+```bash
+NETLIFY_SITE_ID=<the site's id> NETLIFY_AUTH_TOKEN=<a Netlify personal access token> npm run remove-name -- --allow "The Name"
+```
+
+The logic is tested (`test/moderate.test.ts`); the script itself has not yet
+been run against the live store. Never paste the token into a chat or a
+file.
 
 ## Turning on sign-in
 

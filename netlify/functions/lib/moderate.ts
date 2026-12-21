@@ -3,10 +3,13 @@
  * bad names until an admin page exists). scripts/remove-name.mts runs this
  * against the live store; DEPLOY.md, "Removing a name", says how.
  *
- * It frees the name, takes every entry under it off every board (all modes,
- * all time and the weeks kept), and clears the name from its holder's record,
- * so their next score asks for a new name. Their streak numbers stay in their
- * record; only the boards lose them.
+ * It takes every entry under the name off every board (all modes, all time
+ * and the weeks kept), clears the name from its holder's record, and keeps
+ * the name refused: its slot stays, held by nobody, so neither its holder's
+ * browser (which keeps the name and sends it again by itself) nor anyone
+ * else can put it back (review of main, AM.3). Their next score asks for a
+ * new name. Their streak numbers stay in their record; only the boards lose
+ * them. `allowName` lets a removed name be used again.
  */
 import { nameKey } from '../../../src/shared/name';
 import { asBoard } from './board';
@@ -16,9 +19,12 @@ export interface Removed {
   name: string;
   /** Boards an entry was taken off. */
   boards: string[];
-  /** The name was reserved, and is now free. */
-  freed: boolean;
+  /** Someone held the name; they hold it no longer. */
+  held: boolean;
 }
+
+/** What a removed name's slot holds: no player, so nobody can take it. */
+export const REMOVED = { v: 1, removed: true } as const;
 
 export async function removeName(kv: KV, name: string): Promise<Removed> {
   const key = nameKey(name);
@@ -39,6 +45,16 @@ export async function removeName(kv: KV, name: string): Promise<Removed> {
       cur && typeof cur === 'object' ? { ...(cur as Record<string, unknown>), name: null } : undefined,
     );
   }
-  if (slot) await kv.delete(`name/${key}`);
-  return { name, boards: boards.sort(), freed: slot !== null };
+  await update(kv, `name/${key}`, () => REMOVED);
+  return { name, boards: boards.sort(), held: holder !== null };
+}
+
+/** Lets a removed name be used again; false when it was not removed. */
+export async function allowName(kv: KV, name: string): Promise<boolean> {
+  const key = nameKey(name);
+  if (!key) throw new Error('Give the name as it shows on the board.');
+  const slot = await kv.get(`name/${key}`);
+  if (!slot || (slot.value as { removed?: unknown }).removed !== true) return false;
+  await kv.delete(`name/${key}`);
+  return true;
 }

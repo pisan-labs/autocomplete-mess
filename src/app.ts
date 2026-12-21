@@ -317,7 +317,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         ui.nameForm.hidden = false;
         ui.name.value = cleanName(raw);
         ui.name.focus();
-      } else if (code !== 'already-submitted') {
+      } else if (code !== 'already-submitted' && code !== 'not-your-game') {
         ui.nameForm.hidden = false;
       }
     } finally {

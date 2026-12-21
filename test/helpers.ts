@@ -80,9 +80,9 @@ export function harness(over: Partial<Deps> = {}): Harness {
   };
 }
 
-/** A run played to its end with `solved` right answers, then a miss. */
-export async function finishedRun(h: Harness, solved: number, mode = 'sayings-type'): Promise<string> {
-  const start = await h.call('POST', '/api/runs', { mode });
+/** A run played by `token`'s player to its end with `solved` right answers, then a miss. */
+export async function finishedRun(h: Harness, solved: number, mode = 'sayings-type', token = TOKEN_A): Promise<string> {
+  const start = await h.call('POST', '/api/runs', { mode, token });
   const runId = start.body.runId as string;
   let puzzle = start.body.puzzle as { mess: string };
   for (let i = 0; i < solved; i++) {

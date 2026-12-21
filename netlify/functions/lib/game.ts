@@ -59,6 +59,9 @@ export interface Run {
   perfect: boolean;
   /** The final streak has been put on the leaderboard. */
   submitted: boolean;
+  /** Who put it there, and under which name, so their own retry can finish the writes. */
+  submittedBy?: string;
+  submittedName?: string;
 }
 
 export const LEVEL_2_FROM = 5;

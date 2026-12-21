@@ -200,16 +200,16 @@ async function slowDownOther(deps: Deps): Promise<void> {
 }
 
 /**
- * Who starts a run, if it can be told: the game is played without it, so a
- * missing token or a sign-in that cannot be checked just means no memory of
- * earlier games for this run.
+ * Who starts a run. Every run has a player, so its sentences join their
+ * record and only they can put it on the board. A sign-in that cannot be
+ * checked falls back to the device's token, so the game goes on.
  */
-async function playerIfKnown(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string | null> {
+async function playerOf(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string> {
   try {
     return await identify(req, body, deps);
   } catch (err) {
-    if (!(err instanceof HttpError)) throw err;
-    return isToken(body.token) ? deps.sha256Hex(`player:${body.token}`) : null;
+    if (!(err instanceof HttpError) || !isToken(body.token)) throw err;
+    return deps.sha256Hex(`player:${body.token}`);
   }
 }
 
@@ -227,21 +227,21 @@ async function start(req: Request, body: Record<string, unknown>, deps: Deps): P
   if (!isMode(mode)) return fail(400, 'bad-mode', 'Choose a game to play.');
   // The address first: it costs no call to the sign-in service.
   if (!(await addressWithin('start', deps.clientIp, deps))) return fail(429, 'slow-down', BUSY_NETWORK);
-  const player = await playerIfKnown(req, body, deps);
-  if (player && !(await playerWithin(player, deps))) {
+  const player = await playerOf(req, body, deps);
+  if (!(await playerWithin(player, deps))) {
     return fail(429, 'slow-down', 'That is a lot of games in one hour. Please take a short break and come back.');
   }
   const pool = poolOf(deps.puzzles, mode);
-  const record = player ? idsOf((await deps.kv.get(seenKey(player, mode)))?.value) : [];
+  const record = idsOf((await deps.kv.get(seenKey(player, mode)))?.value);
   const first = pickNext(pool, [], 0, deps.rng, record);
   if (!first) return fail(503, 'no-puzzles', 'There are no sentences to play in this game just now.');
   const now = deps.now();
   const id = newRunId(now, deps.randomId());
-  const run = newRun(id, mode, now, first, deps.rng, player, player ? recordAfter(record, first, pool, []) : []);
+  const run = newRun(id, mode, now, first, deps.rng, player, recordAfter(record, first, pool, []));
   if (!(await deps.kv.create(runKey(id) as string, run))) {
     return fail(503, 'store', 'The game could not start. Please try again.');
   }
-  if (player) await remember(player, mode, first, [], deps);
+  await remember(player, mode, first, [], deps);
   const out: StartResponse = { runId: id, mode, streak: 0, puzzle: toView(first, run.choices), poolSize: pool.length };
   return json(201, out);
 }
@@ -342,32 +342,56 @@ async function releaseName(name: string, player: string, deps: Deps): Promise<vo
   if (hit && ownerOf(hit.value) === player) await deps.kv.delete(key);
 }
 
+/** A name the owner removed (moderate.ts): its slot stays, held by nobody. */
+function isRemoved(x: unknown): boolean {
+  return !!x && typeof x === 'object' && (x as { removed?: unknown }).removed === true;
+}
+
+const NAME_REFUSED = "That name can't go on the board. Please choose another.";
+
 async function score(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   if (typeof body.name !== 'string') return fail(400, 'bad-name', 'Choose a name for the board.');
   const problem = nameProblem(body.name);
   if (problem) return fail(422, 'bad-name', problem);
   const name = cleanName(body.name);
-  if (isBlockedName(name)) return fail(422, 'name-blocked', "That name can't go on the board. Please choose another.");
+  if (isBlockedName(name)) return fail(422, 'name-blocked', NAME_REFUSED);
   await slowDownOther(deps);
-  const player = await identify(req, body, deps);
+  const { player, device } = await whoIs(req, body, deps);
 
   const { key, run, etag } = await loadRun(body, deps);
   if (run.status !== 'over') return fail(409, 'run-not-over', 'Finish the game first.');
-  if (run.submitted) return fail(409, 'already-submitted', 'This game is already on the board.');
+  // Only the player who started the game may score it; signed in, a game this device began before signing in counts too.
+  if (!run.player || (run.player !== player && run.player !== device)) {
+    return fail(403, 'not-your-game', 'This game was started somewhere else. Start a new game here to go on the board.');
+  }
   if (run.streak < 1) return fail(422, 'no-score', 'Solve at least one sentence to get on the board.');
+  if (run.submitted) {
+    // The same player sending again after a failure part-way: do the writes again, under the name used then.
+    if (run.submittedBy !== player || !run.submittedName) return fail(409, 'already-submitted', 'This game is already on the board.');
+    return json(200, await countScore(run, player, run.submittedName, deps));
+  }
 
   const slot = `name/${nameKey(name)}`;
-  if (!(await deps.kv.create(slot, { v: 1, player }))) {
+  const reserved = await deps.kv.create(slot, { v: 1, player });
+  if (!reserved) {
     const holder = await deps.kv.get(slot);
-    if (!holder || ownerOf(holder.value) !== player) {
-      return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
-    }
+    if (holder && isRemoved(holder.value)) return fail(422, 'name-blocked', NAME_REFUSED);
+    if (!holder || ownerOf(holder.value) !== player) return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
   }
-  // Mark the run before counting it, so two taps can't count it twice.
-  if (!(await deps.kv.replace(key, { ...run, submitted: true }, etag))) {
+  // Mark the run before counting it, so two taps can't count it twice; the loser gives back a name it just took.
+  if (!(await deps.kv.replace(key, { ...run, submitted: true, submittedBy: player, submittedName: name }, etag))) {
+    if (reserved) await deps.kv.delete(slot);
     return fail(409, 'already-submitted', 'This game is already on the board.');
   }
+  return json(200, await countScore(run, player, name, deps));
+}
 
+/**
+ * Puts a marked run on the player's record and its mode's boards. Every write
+ * is safe to repeat, so a retry after a failure part-way finishes the job.
+ * The week is the week the game ended, not the week it was sent.
+ */
+async function countScore(run: Run, player: string, name: string, deps: Deps): Promise<ScoreResult> {
   const now = deps.now().toISOString();
   let oldName: string | null = null;
   const record = await update(deps.kv, `player/${player}`, (cur): PlayerRecord => {
@@ -379,24 +403,27 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   });
   if (oldName !== null && nameKey(oldName) !== nameKey(name)) await releaseName(oldName, player, deps);
 
-  const entry: StoredEntry = { player, name, best: run.streak, at: run.endedAt ?? now };
-  const week = isoWeek(deps.now());
+  const endedAt = run.endedAt ?? now;
+  const entry: StoredEntry = { player, name, best: run.streak, at: endedAt };
+  const week = isoWeek(new Date(endedAt));
+  const thisWeek = isoWeek(deps.now());
   const all = (await update(deps.kv, boardKey(run.mode, 'all', week), (cur) => withScore(cur, entry))).value;
   const wk = (await update(deps.kv, boardKey(run.mode, 'week', week), (cur) => withScore(cur, entry))).value;
   // A new name also shows on this player's entries in the other modes' current boards.
-  if (oldName !== null && oldName !== name) await renameEverywhere(player, name, run.mode, week, deps);
-  const out: ScoreResult = {
+  if (oldName !== null && oldName !== name) await renameEverywhere(player, name, run.mode, thisWeek, deps);
+  // The page shows this week's board; a game that ended last week went on last week's.
+  const shownWeek = week === thisWeek ? wk : (await deps.kv.get(boardKey(run.mode, 'week', thisWeek)))?.value;
+  return {
     mode: run.mode,
     name,
     streak: run.streak,
     best: (record.written ? record.value.best[run.mode] : undefined) ?? run.streak,
     rank: rankOf(all, player),
-    weekRank: rankOf(wk, player),
-    week,
+    weekRank: rankOf(shownWeek, player),
+    week: thisWeek,
     board: ranked(all),
-    weekBoard: ranked(wk),
+    weekBoard: ranked(shownWeek),
   };
-  return json(200, out);
 }
 
 async function renameEverywhere(player: string, name: string, except: Mode, week: string, deps: Deps): Promise<void> {

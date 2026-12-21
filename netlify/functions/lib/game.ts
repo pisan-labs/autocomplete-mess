@@ -3,8 +3,12 @@
  * handler (handler.ts) reads and writes the store around them.
  *
  * - A run plays one mode: a deck (sayings or texts) and a way to answer
- *   (type it, or pick it from four).
- * - It shows one sentence at a time and never repeats one.
+ *   (type it, or pick it from four). Each mode has its own pool of sentences
+ *   (owner, 21 December 2026: "the sentences for multiple choice and type it
+ *   should be separate so no extra advantage to people who play them").
+ * - It shows one sentence at a time and never repeats one. It also prefers
+ *   sentences this player has not been shown in earlier games of the mode
+ *   (`avoid`), so starting again gives no head start.
  * - The streak decides how hard the next sentence is: level 1 for a streak
  *   of 0 to 4, level 2 for 5 to 11, level 3 from 12. When a level runs out,
  *   the nearest level with sentences left is used.
@@ -12,12 +16,14 @@
  *   one more try at that sentence. A wrong answer, or giving up, ends the run.
  * - Solving every sentence in the deck ends the run as a perfect run.
  */
-import { splitMode, type Deck, type GuessResponse, type Level, type Mode, type PuzzleView } from '../../../src/shared/api';
+import { splitMode, type Deck, type GuessResponse, type Level, type Mode, type PuzzleView, type Style } from '../../../src/shared/api';
 import { judge, normalize } from './match';
 
 export interface Puzzle {
   id: string;
   deck: Deck;
+  /** The one game it belongs to: a sentence is never in both Type it and Pick it. */
+  style: Style;
   answer: string;
   /** Other wordings that also count as correct in Type it. */
   accept?: readonly string[];
@@ -39,6 +45,10 @@ export interface Run {
   choices: string[] | null;
   /** Every sentence shown in this run, the current one included. */
   seen: string[];
+  /** Who plays (a hash, as on the boards), or null when unknown; set at the start. */
+  player?: string | null;
+  /** Sentences this player was shown in earlier games of this mode, taken at the start. */
+  avoid?: string[];
   /** Type it: the close-guess retry for the current sentence has been used. */
   closeUsed: boolean;
   startedAt: string;
@@ -78,10 +88,23 @@ export function deckOf(pool: readonly Puzzle[], deck: Deck): Puzzle[] {
   return pool.filter((p) => p.deck === deck);
 }
 
-/** `pool` is one deck. */
-export function pickNext(pool: readonly Puzzle[], seen: readonly string[], streak: number, rng: Rng): Puzzle | null {
-  const left = pool.filter((p) => !seen.includes(p.id));
-  if (left.length === 0) return null;
+/** The sentences one mode plays: its deck, and its way to answer. */
+export function poolOf(puzzles: readonly Puzzle[], mode: Mode): Puzzle[] {
+  const { deck, style } = splitMode(mode);
+  return puzzles.filter((p) => p.deck === deck && p.style === style);
+}
+
+/**
+ * `pool` is one mode's. Never one `seen` in this run; and, while there are
+ * others left, never one in `avoid` (shown to this player in earlier games).
+ */
+export function pickNext(pool: readonly Puzzle[], seen: readonly string[], streak: number, rng: Rng, avoid: readonly string[] = []): Puzzle | null {
+  const inRun = new Set(seen);
+  const notInRun = pool.filter((p) => !inRun.has(p.id));
+  if (notInRun.length === 0) return null;
+  const before = new Set(avoid);
+  const fresh = notInRun.filter((p) => !before.has(p.id));
+  const left = fresh.length > 0 ? fresh : notInRun;
   const want = levelFor(streak);
   const gap = (p: Puzzle) => Math.abs(p.level - want);
   const nearest = Math.min(...left.map(gap));
@@ -154,11 +177,13 @@ function choicesForMode(mode: Mode, p: Puzzle, rng: Rng): string[] | null {
   return splitMode(mode).style === 'pick' ? choicesFor(p, rng) : null;
 }
 
-export function newRun(id: string, mode: Mode, now: Date, first: Puzzle, rng: Rng): Run {
+export function newRun(id: string, mode: Mode, now: Date, first: Puzzle, rng: Rng, player: string | null = null, avoid: string[] = []): Run {
   return {
     v: 1,
     id,
     mode,
+    player,
+    avoid,
     status: 'playing',
     streak: 0,
     current: first.id,
@@ -184,6 +209,7 @@ export function isRun(x: unknown): x is Run {
     (typeof r.current === 'string' || r.current === null) &&
     (Array.isArray(r.choices) || r.choices === null) &&
     Array.isArray(r.seen) &&
+    (r.avoid === undefined || Array.isArray(r.avoid)) &&
     typeof r.closeUsed === 'boolean' &&
     typeof r.submitted === 'boolean'
   );
@@ -197,7 +223,18 @@ export interface Step {
 export type Answer = { kind: 'text'; text: string } | { kind: 'choice'; index: number };
 
 function ended(run: Run, now: Date, perfect: boolean): Run {
-  return { ...run, status: 'over', current: null, choices: null, closeUsed: false, endedAt: now.toISOString(), perfect };
+  // The snapshot of earlier games is not needed once the run is over.
+  return { ...run, status: 'over', current: null, choices: null, closeUsed: false, endedAt: now.toISOString(), perfect, avoid: [] };
+}
+
+/**
+ * The player's record of sentences shown in a mode, after a run: the run's
+ * added to it. Once it holds the whole pool, a new cycle starts from this
+ * run's alone, so the record never grows past the pool.
+ */
+export function seenAfter(before: readonly string[], run: readonly string[], poolSize: number): string[] {
+  const all = [...new Set([...before, ...run])];
+  return all.length >= poolSize ? [...new Set(run)] : all;
 }
 
 /**

@@ -8,15 +8,18 @@ export const TOKEN_A = 'A'.repeat(43);
 export const TOKEN_B = 'B'.repeat(43);
 export const USER_ID = 'a1b2c3d4-e5f6-4789-a012-b3c4d5e6f789';
 
-const S = (id: string, level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'sayings', level, answer, mess });
-const T = (id: string, level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'texts', level, answer, mess });
+const S = (id: string, style: 'type' | 'pick', level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'sayings', style, level, answer, mess });
+const T = (id: string, style: 'type' | 'pick', level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'texts', style, level, answer, mess });
 
-/** A small deck, so tests can solve every sentence. */
+/** Small pools, one per game, so tests can solve every sentence. */
 export const TEST_PUZZLES: Puzzle[] = [
-  S('s1', 1, 'A bird in the hand is worth two in the bush', 'A bard on the band if worry tow in the brush'),
-  S('s2', 2, 'Actions speak louder than words', 'Auctions speak lauder then wards'),
-  S('s3', 3, 'Better late than never', 'Butter late then fever'),
-  T('t1', 1, 'Running late, save me a seat', 'Rubbing lame, sage me a sear'),
+  S('s1', 'type', 1, 'A bird in the hand is worth two in the bush', 'A bard on the band if worry tow in the brush'),
+  S('s2', 'type', 2, 'Actions speak louder than words', 'Auctions speak lauder then wards'),
+  S('s3', 'type', 3, 'Better late than never', 'Butter late then fever'),
+  S('s4', 'pick', 1, 'Every cloud has a silver lining', 'Ever clown his a sliver lining'),
+  S('s5', 'pick', 2, 'Too many cooks spoil the broth', 'Toy mangy crooks spool tie booth'),
+  T('t1', 'type', 1, 'Running late, save me a seat', 'Rubbing lame, sage me a sear'),
+  T('t2', 'pick', 1, 'Can you pick up milk on the way home', 'Cab yon pick up mild on thee way hone'),
 ];
 
 export function answerOf(mess: string): string {

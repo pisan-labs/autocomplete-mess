@@ -16,7 +16,7 @@ describe.each(['sayings', 'texts'] as const)('the %s deck', (deck) => {
   it('has unique ids with the deck’s letter', () => {
     const ids = rows.map((p) => p.id);
     expect(new Set(ids).size).toBe(ids.length);
-    for (const id of ids) expect(id, id).toMatch(new RegExp(`^${prefix}\\d{3}$`));
+    for (const id of ids) expect(id, id).toMatch(new RegExp(`^${prefix}\\d{3,}$`));
   });
 
   it('has unique answers, and no mess that is another sentence’s answer', () => {
@@ -25,11 +25,20 @@ describe.each(['sayings', 'texts'] as const)('the %s deck', (deck) => {
     for (const p of rows) expect(answers, p.id).not.toContain(normalize(p.mess));
   });
 
-  it('has enough sentences at each level for long streaks', () => {
-    const count = (level: number) => rows.filter((p) => p.level === level).length;
-    expect(count(1)).toBeGreaterThanOrEqual(LEVEL_2_FROM);
-    expect(count(2)).toBeGreaterThanOrEqual(LEVEL_3_FROM - LEVEL_2_FROM);
-    expect(count(3)).toBeGreaterThanOrEqual(1);
+  it('gives every sentence to one game: Type it or Pick it', () => {
+    for (const p of rows) expect(['type', 'pick'], p.id).toContain(p.style);
+  });
+
+  // The owner, 21 December 2026: "Much bigger set of sentences so restarting
+  // the game does not give you advantage". At least 400 in each game, and
+  // plenty at every level, so long streaks and many restarts stay fresh.
+  it.each(['type', 'pick'] as const)('has at least 400 sentences for %s, with plenty at each level', (style) => {
+    const pool = rows.filter((p) => p.style === style);
+    const count = (level: number) => pool.filter((p) => p.level === level).length;
+    expect(pool.length).toBeGreaterThanOrEqual(400);
+    expect(count(1)).toBeGreaterThanOrEqual(Math.max(LEVEL_2_FROM, 100));
+    expect(count(2)).toBeGreaterThanOrEqual(Math.max(LEVEL_3_FROM - LEVEL_2_FROM, 100));
+    expect(count(3)).toBeGreaterThanOrEqual(60);
   });
 
   it.each(rows.map((p) => [p.id, p] as const))('%s follows the rules', (_id, p) => {

@@ -3,8 +3,9 @@
 From the owner-started working session that built the app (CHARTER.md,
 Boundaries, Working sessions outside the roles), 21 December 2026.
 
-**In one line:** the app is built, tested and merged into `main`, but not yet
-deployed, reviewed or carded. Everything a first deploy needs is in the repository; nothing
+**In one line:** the app is live at https://autocomplete-mess.hintwise.org,
+merged and deployed on the owner's word before any review. The review, the
+analytics registration and sign-in come next. Everything a first deploy needs is in the repository; nothing
 has been created on Netlify, in DNS or in Supabase.
 
 ## 1. The app
@@ -12,9 +13,13 @@ has been created on Netlify, in DNS or in Supabase.
 - **What it does.** A word game. Each round shows a sentence in which
   autocorrect swapped most of the words for wrong ones; the player works out
   what it said. One miss ends the streak; the best streaks go on the boards.
-- **Four games, each with its own boards** (all time, and this ISO week):
-  Sayings · Type it, Sayings · Pick it, Texts · Type it, Texts · Pick it.
-  120 sayings and 102 texts, written in this session.
+- **Four games, each with its own sentences and boards** (all time, and this
+  ISO week): Sayings · Type it (445), Sayings · Pick it (443), Texts · Type it
+  (532), Texts · Pick it (529); 1,949 in all, none in two games (the owner,
+  21 December: "the sentences for multiple choice and type it should be
+  separate", and "Much bigger set of sentences so restarting the game does not
+  give you advantage"). A player is not shown a sentence again in a game until
+  they have been shown them all.
 - **Option B:** its own repository, `pisan-labs/autocomplete-mess` (public;
   the slug, the repository and the address match). A Netlify site with one
   function (`/api/*`), a scheduled cleanup function, and Netlify Blobs (store
@@ -34,9 +39,12 @@ has been created on Netlify, in DNS or in Supabase.
   before any review (pisan-labs/autocomplete-mess#1, merge f468506; the owner:
   "1 open pr and merge, reviewer can send fixes later / 2 deploy now"). A fresh
   Reviewer reviews `main` after the fact; fixes come as pull requests.
-- **Deploy:** no Netlify site yet. The owner imports the repository in Netlify
-  (DEPLOY.md, step 4); PManager runs the gated steps (hintwise-workflow inbox
-  2026-12-21-autocomplete-mess-release-first).
+- **Deploy:** live. The owner created the Netlify site `autocomplete-mess`
+  (10:51Z) and PManager attached the domain (10:53Z); Netlify builds `main`.
+  The session's live check passed at 11:43Z to 11:47Z (hintwise-workflow inbox
+  2026-12-21-autocomplete-mess-release-first). Left: `analytics-register`,
+  pisanuw/claude-built-apps#114 and the sign-in function redeploys, then the
+  sign-in switch.
 - **Records in the repository, and where I suggest they go:**
 
 | File | What it holds | Suggested home |
@@ -142,10 +150,10 @@ Nothing is live yet. DEPLOY.md has the first deploy and the live check.
 
 ## 7. Not done, or not checked
 
-- **Not deployed.** No Netlify site, domain, analytics registration or DNS.
-- **Netlify Blobs itself has never been called.** Every test runs the same
-  code on an in-memory store with the same conditional-write rules. The first
-  real game is the first real check of `onlyIfNew` and `onlyIfMatch`.
+- **Analytics not registered** (`analytics-register`), so visits are not yet
+  counted.
+- **Netlify Blobs** worked live for a game start and a give-up (`onlyIfNew`,
+  `onlyIfMatch`); the boards' writes have not run live yet.
 - **The `ignore` command** in `netlify.toml` (skip builds that change no
   input) has not run on Netlify.
 - **`npm run remove-name`** has not run against a live store.

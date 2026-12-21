@@ -14,11 +14,9 @@ import {
   pickNext,
   shuffle,
   toView,
-  words,
   type Puzzle,
   type Run,
 } from '../netlify/functions/lib/game';
-import { normalize } from '../netlify/functions/lib/match';
 
 const P = (id: string, level: 1 | 2 | 3, deck: 'sayings' | 'texts' = 'sayings', style: 'type' | 'pick' = 'type'): Puzzle => ({
   id,
@@ -27,6 +25,7 @@ const P = (id: string, level: 1 | 2 | 3, deck: 'sayings' | 'texts' = 'sayings', 
   level,
   answer: 'A bird in the hand is worth two in the bush',
   mess: 'A bard on the band if worry tow in the brush',
+  decoys: ['A bird on the hand is worth two in the bush', 'A bird in the hand is worth tow in the bush', 'A bird on the hand is worth tow in the bush'],
 });
 const pool = [P('a1', 1), P('a2', 1), P('b1', 2), P('c1', 3), P('t1', 1, 'texts'), P('k1', 1, 'sayings', 'pick')];
 const first = () => 0;
@@ -102,41 +101,27 @@ describe('shuffle', () => {
 });
 
 describe('Pick it choices', () => {
-  const changedIn = (choice: string, p: Puzzle) => {
-    const a = words(p.answer);
-    return words(choice).filter((w, i) => normalize(w) !== normalize(a[i])).length;
-  };
-
   it('finds where the mess differs', () => {
     expect(changedPositions(P('x', 1))).toEqual([1, 2, 4, 5, 6, 7, 10]);
   });
 
-  for (const level of [1, 2, 3] as const) {
-    it(`level ${level}: three distinct near-misses, none of them the answer`, () => {
-      const p = P('x', level);
-      for (let seed = 0; seed < 25; seed++) {
-        let s = seed;
-        const rng = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
-        const decoys = decoysFor(p, rng);
-        expect(decoys).toHaveLength(3);
-        expect(new Set(decoys.map(normalize)).size).toBe(3);
-        expect(decoys.map(normalize)).not.toContain(normalize(p.answer));
-        const counts = decoys.map((d) => changedIn(d, p)).sort();
-        expect(counts).toEqual(level === 1 ? [2, 2, 2] : level === 2 ? [1, 1, 2] : [1, 1, 1]);
-      }
-    });
-  }
-
-  it('still finds three when a sentence has only three changed words', () => {
-    const p: Puzzle = { id: 'p', deck: 'sayings', style: 'pick', level: 1, answer: 'Practice makes perfect', mess: 'Practical males prefect' };
-    const decoys = decoysFor(p, first);
-    expect(new Set(decoys).size).toBe(3);
-    expect(decoys).not.toContain(p.answer);
+  it('are the three stored with the sentence, in an order that changes', () => {
+    const p = P('x', 2);
+    const orders = new Set<string>();
+    for (let seed = 1; seed < 25; seed++) {
+      let s = seed;
+      const rng = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
+      const decoys = decoysFor(p, rng);
+      expect([...decoys].sort()).toEqual([...p.decoys!].sort());
+      orders.add(decoys.join('|'));
+    }
+    expect(orders.size).toBeGreaterThan(1);
   });
 
-  it('uses hand-written decoys when there are enough', () => {
-    const p = { ...P('x', 2), decoys: ['one', 'two', 'three', 'four'] };
-    expect(decoysFor(p, first).every((d) => p.decoys.includes(d))).toBe(true);
+  it('are never made from the mess: a Pick it sentence without its three is refused', () => {
+    const bare: Puzzle = { ...P('x', 1, 'sayings', 'pick'), decoys: undefined };
+    expect(() => decoysFor(bare, first)).toThrow(/no wrong choices/);
+    expect(() => decoysFor({ ...bare, decoys: ['only', 'two'] }, first)).toThrow(/no wrong choices/);
   });
 
   it('puts the answer among four', () => {

@@ -22,8 +22,12 @@ interface Row {
   decoys?: string[];
 }
 
-function withDeck(rows: readonly Row[], deck: Deck): Puzzle[] {
-  return rows.map((r) => ({ ...r, deck, style: r.style as Style, level: r.level as Level }));
+export function withDeck(rows: readonly Row[], deck: Deck): Puzzle[] {
+  return rows.map((r) => {
+    // A Pick it sentence without its three wrong choices would fail mid-game; fail at load instead.
+    if (r.style === 'pick' && (r.decoys?.length ?? 0) < 3) throw new Error(`data: Pick it sentence ${r.id} has no decoys (npm run decoys)`);
+    return { ...r, deck, style: r.style as Style, level: r.level as Level };
+  });
 }
 
 export const PUZZLES: readonly Puzzle[] = [...withDeck(sayings, 'sayings'), ...withDeck(texts, 'texts')];

@@ -26,9 +26,19 @@ Each row:
 - `mess`: what autocorrect made of it. Swap words for real words a slip
   away (keyboard neighbours, a letter added or dropped): “bird” to “bard”,
   “worth” to “worry”.
-- `decoys`: optional, three or more hand-written wrong choices for Pick it.
-  Without them, the wrong choices are the answer with some of the mess's words
-  left in.
+- `decoys`: Pick it rows only, exactly three wrong choices. Made by
+  `npm run decoys` (scripts/make-decoys.mts) after adding Pick it rows;
+  `npm run decoys -- --all` makes every row's again. Each differs from the
+  answer at two places, with a real word at each that is as many letters from
+  the mess's word as the right word is, and as close to it in the other ways
+  a script could compare (letters in common at the start and the end, length,
+  how common the word is); the three are other+right, right+other and
+  other+other. So no count of words in common with the mess, and no count of
+  how often a word is shown, picks the answer (review of main, AM.1). The
+  other words come from SCOWL's common English words (the `wordlist-english`
+  package, a development dependency; only the chosen words are stored here).
+  Where the script finds no two places, it says so: change the mess, or write
+  the three by hand in the same shape, which the script then keeps.
 
 `npm test` checks every row (`test/data.test.ts`):
 - word for word: the mess has as many words as the answer;
@@ -37,4 +47,8 @@ Each row:
 - unique ids and answers (across both games of a deck);
 - every sentence in one game, and at least 400 in each game with plenty at
   every level;
-- nothing the word filter calls offensive.
+- nothing the word filter calls offensive, wrong choices included;
+- Pick it's wrong choices have the shape above; and `test/pick-fair.test.ts`
+  checks that rules which know nothing about the sentence (words in common
+  with the mess, how many choices show a word, letters in common, length,
+  how common the words are) find the answer about one time in four.

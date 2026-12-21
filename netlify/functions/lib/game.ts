@@ -29,7 +29,7 @@ export interface Puzzle {
   accept?: readonly string[];
   mess: string;
   level: Level;
-  /** Hand-written wrong choices for Pick it; made from the mess when absent. */
+  /** Pick it: the three wrong choices (scripts/make-decoys.mts). */
   decoys?: readonly string[];
 }
 
@@ -126,41 +126,17 @@ export function changedPositions(p: Pick<Puzzle, 'answer' | 'mess'>): number[] {
 }
 
 /**
- * Three wrong choices for Pick it. Each is the answer with some of the
- * mess's words left in, so every choice looks nearly right and the player
- * has to spot the one with every word fixed. Easier levels leave more
- * wrong words in: two in each choice at level 1; two, one and one at
- * level 2; one in each at level 3.
+ * The three wrong choices for Pick it: written into data/*.json by
+ * scripts/make-decoys.mts (data/README.md says how they are made). They
+ * differ from the answer at two places, with a real word at each that is
+ * as far from the mess's word as the right word is, so no count of words in
+ * common with the mess, or of how often a word is shown, picks the answer
+ * (review of main, AM.1). The same sentence always has the same three; only
+ * their order changes.
  */
 export function decoysFor(p: Puzzle, rng: Rng): string[] {
-  if (p.decoys && p.decoys.length >= CHOICES - 1) return shuffle(p.decoys, rng).slice(0, CHOICES - 1);
-  const a = words(p.answer);
-  const m = words(p.mess);
-  const changed = changedPositions(p);
-  const sizes = p.level === 1 ? [2, 2, 2] : p.level === 2 ? [2, 1, 1] : [1, 1, 1];
-  const used = new Set<string>([normalize(p.answer)]);
-  const out: string[] = [];
-  const build = (keep: number[]) => a.map((w, i) => (keep.includes(i) ? m[i] : w)).join(' ');
-  for (const size of sizes) {
-    const n = Math.min(size, changed.length);
-    // Try random sets of positions; fall back to any unused one so three are always found.
-    let made: string | null = null;
-    for (let tries = 0; tries < 20 && !made; tries++) {
-      const candidate = build(shuffle(changed, rng).slice(0, n));
-      if (!used.has(normalize(candidate))) made = candidate;
-    }
-    for (let i = 0; !made && i < changed.length; i++) {
-      for (let j = i; !made && j < changed.length; j++) {
-        const candidate = build(i === j ? [changed[i]] : [changed[i], changed[j]]);
-        if (!used.has(normalize(candidate))) made = candidate;
-      }
-    }
-    if (made) {
-      used.add(normalize(made));
-      out.push(made);
-    }
-  }
-  return out;
+  if (!p.decoys || p.decoys.length < CHOICES - 1) throw new Error(`Pick it sentence ${p.id} has no wrong choices`);
+  return shuffle(p.decoys, rng).slice(0, CHOICES - 1);
 }
 
 export function choicesFor(p: Puzzle, rng: Rng): string[] {

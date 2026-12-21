@@ -2,10 +2,44 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isOffensiveName } from '../netlify/functions/lib/blocklist';
-import { changedPositions, decoysFor, LEVEL_2_FROM, LEVEL_3_FROM, words } from '../netlify/functions/lib/game';
+import { changedPositions, LEVEL_2_FROM, LEVEL_3_FROM, words, type Puzzle } from '../netlify/functions/lib/game';
 import { MAX_GUESS_CHARS } from '../netlify/functions/lib/handler';
-import { judge, normalize } from '../netlify/functions/lib/match';
-import { PUZZLES } from '../netlify/functions/lib/puzzles';
+import { distance, judge, normalize } from '../netlify/functions/lib/match';
+import { PUZZLES, withDeck } from '../netlify/functions/lib/puzzles';
+
+const core = (token: string) => token.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, '');
+
+/**
+ * The shape scripts/make-decoys.mts gives Pick it's wrong choices (review of
+ * main, AM.1), or what is wrong with it: three different sentences, none
+ * that counts as right, that differ from the answer at exactly two places;
+ * at each, one other word, as many letters from the mess's word as the right
+ * word is; and the three are other+right, right+other and other+other.
+ */
+function pickShapeProblem(p: Puzzle): string | null {
+  const decoys = p.decoys ?? [];
+  if (decoys.length !== 3) return 'needs exactly three decoys';
+  const right = [p.answer, ...(p.accept ?? [])].map(normalize);
+  if (new Set(decoys.map(normalize)).size !== 3 || decoys.some((d) => right.includes(normalize(d)))) return 'decoys must differ from each other and from every right wording';
+  const a = words(p.answer);
+  const m = words(p.mess);
+  const ds = decoys.map(words);
+  if (ds.some((d) => d.length !== a.length)) return 'a decoy has a different number of words';
+  const places = a.map((_, i) => i).filter((i) => ds.some((d) => d[i] !== a[i]));
+  if (places.length !== 2) return `decoys differ from the answer at ${places.length} places, not 2`;
+  const [x, y] = places;
+  const other = (i: number) => ds.find((d) => d[i] !== a[i])![i];
+  const pattern = ds.map((d) => `${d[x] === a[x] ? 'R' : 'O'}${d[y] === a[y] ? 'R' : 'O'}`).sort().join(',');
+  if (pattern !== 'OO,OR,RO') return `decoys are ${pattern}, not OR, RO and OO`;
+  for (const i of places) {
+    if (ds.some((d) => d[i] !== a[i] && d[i] !== other(i))) return `more than one other word at place ${i + 1}`;
+    const [r, o, w] = [core(a[i]), core(other(i)), core(m[i])];
+    if (r === w) return `place ${i + 1} is a word the mess did not change`;
+    if (o === w) return `the other word at place ${i + 1} is the mess's own word`;
+    if (distance(o, w) !== distance(r, w)) return `the other word at place ${i + 1} is ${distance(o, w)} letters from the mess's word; the right one is ${distance(r, w)}`;
+  }
+  return null;
+}
 
 // The rules every sentence follows (data/README.md). A new sentence that
 // breaks one fails here, with its id in the message.
@@ -57,10 +91,10 @@ describe.each(['sayings', 'texts'] as const)('the %s deck', (deck) => {
       expect(normalize(alt)).not.toBe(normalize(p.answer));
       expect(judge(alt, p, true)).toBe('correct');
     }
-    // Pick it always has three distinct wrong choices.
-    expect(new Set(decoysFor(p, Math.random).map(normalize)).size).toBe(3);
     // Nothing on screen that the word filter calls offensive.
-    for (const w of words(`${p.mess} ${p.answer}`)) expect(isOffensiveName(w), `${p.id}: ${w}`).toBe(false);
+    for (const w of words(`${p.mess} ${p.answer} ${(p.decoys ?? []).join(' ')}`)) expect(isOffensiveName(w), `${p.id}: ${w}`).toBe(false);
+    if (p.style === 'pick') expect(pickShapeProblem(p), p.id).toBeNull();
+    else expect(p.decoys, `${p.id}: only Pick it has wrong choices`).toBeUndefined();
   });
 });
 
@@ -77,5 +111,13 @@ describe('answers stay on the server', () => {
       const text = readFileSync(file, 'utf8');
       expect(text, file).not.toMatch(/data\/(sayings|texts)|lib\/puzzles/);
     }
+  });
+});
+
+describe('loading the sentences', () => {
+  it('refuses a Pick it row without its three wrong choices, so no game starts with fewer than four', () => {
+    const row = { id: 's999', style: 'pick', level: 1, answer: 'Spill the beans', mess: 'Spell thy bears' };
+    expect(() => withDeck([row], 'sayings')).toThrow(/s999 has no decoys/);
+    expect(withDeck([{ ...row, style: 'type' }], 'sayings')[0]).toMatchObject({ id: 's999', deck: 'sayings' });
   });
 });

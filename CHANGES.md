@@ -14,3 +14,16 @@
 2026-12-21 [decision] Owner: Type it and Pick it get separate sentences, and a much bigger set, so neither replaying nor the other game gives an advantage.
 2026-12-21 [code] Each sentence belongs to one game (style field); the server remembers which sentences a player was shown in finished games and serves unseen ones first.
 2026-12-21 [code] 1,949 sentences (888 sayings, 1,061 texts), split between Type it and Pick it evenly by level: 445/443 and 532/529; written by four parallel writers, each checked by the validator.
+2026-12-21 [note] Review of main, round 1 (hintwise-workflow projects/autocomplete-mess/build/review-main-r1.md): CHANGES, no blocker, 7 majors, 13 minors.
+2026-12-21 [code] AM.1 fixed (details after release): Pick it's wrong choices are made by npm run decoys and stored in data/*.json; test/pick-fair.test.ts checks them.
+2026-12-21 [decision] AM.18: the level the streak calls for comes first, then sentences not yet shown, one cycle per level (recommended to the owner; open to change).
+2026-12-21 [code] AM.17, AM.18: a sentence counts as shown when served, so a game left open counts; retired ids drop out of the record.
+2026-12-21 [code] AM.2 fixed (details after release); AM.8: hourly counters keyed with a per-hour random value; AM.9: cleanup hourly, batched, counters first, 20 s budget.
+2026-12-21 [code] AM.3 to AM.7 fixed (details after release); remove-name gains --allow; a game goes on the week it ended in.
+2026-12-21 [code] AM.11, AM.12, AM.14: Forget me says when nothing was stored and ends the open game; Download my data saves everything, from read-only /api/mine.
+2026-12-21 [note] @netlify/blobs' local server lists nothing for a prefix and checks etags non-atomically; test/blobs-server.test.ts covers what it can.
+2026-12-21 [note] Review round 2 of the fix branch (review-fixes-r2.md): CHANGES, one major (AM.21) and eleven minors; the owner: "open pr, merge and deploy after reviewer passes".
+2026-12-21 [code] AM.21, AM.23 fixed (details after release); AM.22, AM.24, AM.25: retries finish renames, a failed record write keeps the answer, level cycles restart only on the pick's word.
+2026-12-21 [code] AM.26, AM.27, AM.29: counters over eight keys, scores counted like games, salt read first and deleted first, no listing past the cleanup's budget, @hourly pinned.
+2026-12-21 [code] AM.28: Pick it's choices weigh commonness in the game's own text; the commonest-words rule falls from 0.54-0.67 to about 0.38, pinned in the test and said in the docs.
+2026-12-21 [doc] AM.30, AM.31, AM.32: privacy sentences, Forget me's answer and board, the live check's token, SCOWL's notice and its whole file in data/.

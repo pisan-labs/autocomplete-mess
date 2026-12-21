@@ -26,5 +26,5 @@ export default async (req: Request, context: Context): Promise<Response> => {
 };
 
 export const config: Config = {
-  path: ['/api/runs', '/api/runs/guess', '/api/runs/give-up', '/api/scores', '/api/me', '/api/forget', '/api/board'],
+  path: ['/api/runs', '/api/runs/guess', '/api/runs/give-up', '/api/scores', '/api/me', '/api/mine', '/api/forget', '/api/board'],
 };

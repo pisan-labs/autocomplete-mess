@@ -26,9 +26,27 @@ Each row:
 - `mess`: what autocorrect made of it. Swap words for real words a slip
   away (keyboard neighbours, a letter added or dropped): “bird” to “bard”,
   “worth” to “worry”.
-- `decoys`: optional, three or more hand-written wrong choices for Pick it.
-  Without them, the wrong choices are the answer with some of the mess's words
-  left in.
+- `decoys`: Pick it rows only, exactly three wrong choices. Made by
+  `npm run decoys` (scripts/make-decoys.mts) after adding Pick it rows;
+  `npm run decoys -- --all` makes every row's again. Each differs from the
+  answer at two places, with a real word at each that is as many letters from
+  the mess's word as the right word is, and as close to it in the other ways
+  a script could compare (letters in common at the start and the end, length,
+  how common the word is); the three are other+right, right+other and
+  other+other. So no count of words in common with the mess, and no count of
+  how often a word is shown among the choices, picks the answer (review of
+  main, AM.1). How common the words are in English still helps a script: the
+  right word is often an everyday one, and few words as common lie near its
+  mess word. The script weighs that (it prefers places whose right word is
+  not common in the game's own text, and other words as common there as the
+  right one), and "pick the choice with the commonest words" still finds the
+  answer about 37 to 39 times in a hundred, where chance is 25 (review round
+  2, AM.28). The
+  other words come from SCOWL's common English words (the `wordlist-english`
+  package, a development dependency; only the chosen words are stored here;
+  SCOWL's notice is at the end of this file).
+  Where the script finds no two places, it says so: change the mess, or write
+  the three by hand in the same shape, which the script then keeps.
 
 `npm test` checks every row (`test/data.test.ts`):
 - word for word: the mess has as many words as the answer;
@@ -37,4 +55,33 @@ Each row:
 - unique ids and answers (across both games of a deck);
 - every sentence in one game, and at least 400 in each game with plenty at
   every level;
-- nothing the word filter calls offensive.
+- nothing the word filter calls offensive, wrong choices included;
+- Pick it's wrong choices have the shape above; and `test/pick-fair.test.ts`
+  checks that rules which know nothing about the sentence (words in common
+  with the mess, how many choices show a word, letters in common, length,
+  SCOWL's levels) find the answer about one time in four, and pins the two
+  that count how common the words are in the game's own text at what they
+  find now (0.42 and 0.34 at most).
+
+## SCOWL's notice
+
+The other words in Pick it's wrong choices were chosen from SCOWL (Spell
+Checker Oriented Word Lists, http://wordlist.aspell.net/), through the
+`wordlist-english` package. Its notice, from that package's `Copyright` file:
+
+> The collective work is Copyright 2000-2016 by Kevin Atkinson as well
+> as any of the copyrights mentioned below:
+>
+>   Copyright 2000-2016 by Kevin Atkinson
+>
+>   Permission to use, copy, modify, distribute and sell these word
+>   lists, the associated scripts, the output created from the scripts,
+>   and its documentation for any purpose is hereby granted without fee,
+>   provided that the above copyright notice appears in all copies and
+>   that both that copyright notice and this permission notice appear in
+>   supporting documentation. Kevin Atkinson makes no representations
+>   about the suitability of this array for any purpose. It is provided
+>   "as is" without express or implied warranty.
+
+The whole file, with the notices of the lists SCOWL is built from (WordNet's
+among them), is kept as it is in `data/SCOWL-Copyright.txt`.

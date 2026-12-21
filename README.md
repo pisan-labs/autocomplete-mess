@@ -1,6 +1,6 @@
 # Autocomplete Mess
 
-**https://autocomplete-mess.hintwise.org** (not live yet: see DEPLOY.md)
+**https://autocomplete-mess.hintwise.org**
 
 Autocorrect got to the message first. Each round shows a sentence in which
 most of the words were swapped for wrong ones, like
@@ -26,9 +26,10 @@ A near miss (a typo or two) gets one more try at that sentence.
 
 Each of the four games has its own sentences and its own leaderboard, for all
 time and for this week (weeks start on Monday, UTC). No sentence is in two
-games, and a new game shows you sentences you have not been shown before in
-that game, until you have seen them all, so starting again gives no head
-start.
+games. A sentence counts as shown the moment it is on your screen, whether you
+finish the game, give up or close the tab, and it does not come back in that
+game until you have seen every sentence of its level; so starting again gives
+no head start.
 
 ## What is stored, and how to delete it
 
@@ -38,29 +39,41 @@ start.
   with your HintWise account (once sign-in is switched on), the account is
   used instead, so your name and streaks follow you to any device. The board
   never shows your email.
-- **Games in progress:** which sentences you have seen and your streak, kept on
-  the server so that answers never reach your browser early. Unfinished games
-  are deleted after two days. What you type as guesses is not kept.
-- **Sentences you have been shown** in each game's finished games, so your next
-  game gives you new ones.
-- **To limit abuse,** a scrambled form of your internet address is kept for an
-  hour to count how many games it starts.
+- **Games:** which sentences you have seen and your streak, kept on the
+  server so that answers never reach your browser early. Games, finished or
+  not, are deleted after two days. What you type as guesses is not kept.
+- **Sentences you have been shown** in each game, so your next game gives you
+  new ones.
+- **To limit abuse,** the games your browser (or account) and your internet
+  address start in an hour are counted, and so are the other requests from
+  your address that change something. The address is kept only as part of a
+  scramble mixed with a random value made for that hour; both are deleted
+  within about an hour after the hour ends, and after that the scramble can't
+  be turned back into the address.
 - Everything is kept in Netlify Blobs, the storage of the site’s host.
 - Visits are counted without cookies by HintWise’s own analytics.
 
-**Download my data** saves your name and best streaks. **Forget me** removes
-your name and streaks from every board at once, and the record of sentences
-you have been shown. Signed in, **Delete my
+**Download my data** saves all of it except the games of the last two days
+and this hour's counts: your name, best streaks, when your record was made and
+changed, the sentences you have been shown (by id), and each of your board
+entries with when you set it. **Forget me** removes your
+name and streaks from every board at once, and the record of sentences you
+have been shown, and ends the game on screen (a game left open in another tab
+can still be finished, but it no longer records anything). When this browser
+had no name on the board, it says so: a name put on the board from another
+device has to be removed there. Signed in, **Delete my
 account** also removes them before deleting your HintWise account.
 
 ## One honest limitation
 
 The board is for fun, not proof. Answers are shown when a game ends. Each game
-has hundreds of sentences and does not repeat them for you until you have seen
-them all, but someone who plays a great deal will still start to remember
-them, and a determined cheat could collect them. Names are checked against a word filter and the site’s
-owner removes anything it misses, but a name is not verified unless its holder
-signs in.
+has hundreds of sentences and does not repeat one for you until you have seen
+every sentence of its level, but someone who plays a great deal will still
+start to remember them, and a determined cheat could collect them. Names are
+checked against a word filter and the site’s owner removes anything it misses,
+but a name is not verified unless its holder signs in. In Pick it, a script
+that always picks the choice with the commonest words is right a little more
+than one time in three, where guessing is right one time in four.
 
 ## For developers
 

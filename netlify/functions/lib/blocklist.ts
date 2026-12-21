@@ -29,8 +29,22 @@ const WORDS = [
   'rapist',
 ];
 
-/** Names that would pass for the people running the game. */
+/**
+ * Names that would pass for the people running the game. Whole words
+ * ("Mod", "Site Owner", "SiteOwner"); some also inside a name
+ * ("HintWiseOfficial"), or at its start or end ("TheAdmin", "Admin1"),
+ * where they cannot be part of an innocent word ("Badminton", "Modest").
+ */
 const RESERVED = ['admin', 'administrator', 'moderator', 'mod', 'hintwise', 'owner', 'support', 'staff', 'official'];
+const RESERVED_ANYWHERE = ['hintwise', 'administrator', 'moderator', 'official'];
+const RESERVED_AT_EDGES = ['admin'];
+
+/** Cyrillic and Greek letters that look like Latin ones, so an all-Cyrillic "Аdміn" is read as "admin". */
+const LOOKALIKE: Readonly<Record<string, string>> = {
+  а: 'a', в: 'b', е: 'e', ё: 'e', к: 'k', м: 'm', н: 'h', о: 'o', р: 'p', с: 'c', т: 't', у: 'y', х: 'x',
+  і: 'i', ї: 'i', ј: 'j', ѕ: 's', ԁ: 'd', ӏ: 'l', һ: 'h', ԛ: 'q', ԝ: 'w',
+  α: 'a', β: 'b', ε: 'e', η: 'n', ι: 'i', κ: 'k', μ: 'm', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x', ω: 'w',
+};
 
 const LEET: Readonly<Record<string, string>> = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '@': 'a', $: 's', '!': 'i', '|': 'i' };
 
@@ -59,7 +73,22 @@ export function isOffensiveName(name: string): boolean {
   return check(name, { fragments: FRAGMENTS, words: WORDS });
 }
 
+/** A name that passes for the people running the game (RESERVED), however spelled. */
+function passesForStaff(name: string): boolean {
+  // Digits once as letters ("M0d"), once dropped ("Mod1").
+  for (const form of [name, name.replace(/\p{N}+/gu, ' ')]) {
+    const parts = form.split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})/u).filter(Boolean);
+    const look = (t: string) => [...fold(t)].map((c) => LOOKALIKE[c] ?? c).join('');
+    const joined = look(form).replace(/[^\p{L}]/gu, '');
+    const words = parts.map((p) => look(p).replace(/[^\p{L}]/gu, '')).filter(Boolean);
+    if ([joined, ...words].some((w) => RESERVED.includes(w) || RESERVED.includes(squeeze(w)))) return true;
+    if (RESERVED_ANYWHERE.some((r) => joined.includes(r) || squeeze(joined).includes(r))) return true;
+    if (RESERVED_AT_EDGES.some((r) => joined.startsWith(r) || joined.endsWith(r))) return true;
+  }
+  return false;
+}
+
 /** What the board refuses: anything offensive, or a name that passes for the people running it. */
 export function isBlockedName(name: string): boolean {
-  return isOffensiveName(name) || check(name, { fragments: [], words: RESERVED });
+  return isOffensiveName(name) || passesForStaff(name);
 }

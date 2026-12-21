@@ -58,12 +58,11 @@ export type GuessResponse =
 
 export type Period = 'all' | 'week';
 
+/** What the public sees of an entry: no player id, and no time (the page says only the name is shown). */
 export interface BoardEntry {
   rank: number;
   name: string;
   best: number;
-  /** When the streak was set (UTC, ISO 8601). */
-  at: string;
 }
 
 export interface BoardResponse {
@@ -94,13 +93,29 @@ export interface ScoreResult extends BoardsAfter {
 }
 
 export interface ForgetResult {
+  /** Anything was removed. */
   forgotten: boolean;
+  /** This player had a name and streaks (a record); false when only a record of sentences shown was removed. */
+  onBoard: boolean;
+  /** The board asked for, as it now stands: read from the store, so no cached copy shows the name still there. */
+  board?: BoardEntry[];
 }
 
 /** The player's name and best streak in each mode they have played. */
 export interface MeResult {
   name: string | null;
   best: Partial<Record<Mode, number>>;
+}
+
+/** Everything stored for the player (Download my data); it changes nothing. */
+export interface MineResult extends MeResult {
+  /** When the player's record was made and last changed (UTC, ISO 8601), or null with no record. */
+  createdAt: string | null;
+  updatedAt: string | null;
+  /** The ids of the sentences shown in each game, in the record that keeps them from coming back. */
+  shown: Partial<Record<Mode, string[]>>;
+  /** Each board entry: where, the place among the top shown (or null), and when the streak was set. */
+  entries: { mode: Mode; period: Period; week?: string; name: string; best: number; at: string; rank: number | null }[];
 }
 
 export interface ApiError {

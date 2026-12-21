@@ -110,18 +110,28 @@ export class BlobsKV implements KV {
   }
 }
 
+/** Waits before the next try after a clash; `attempt` counts from 0. */
+export type Pause = (attempt: number) => Promise<void>;
+
+/**
+ * A short random wait that doubles with each clash (up to 5, 10, 20... ms),
+ * so writers that met once spread out instead of meeting again at once.
+ */
+export const jitter: Pause = (attempt) => new Promise((resolve) => setTimeout(resolve, Math.random() * 5 * 2 ** attempt));
+
 /**
  * Read, change, write back only if nobody wrote in between; on a clash,
- * read again and retry. `change` gets the current value (null when absent)
- * and returns the new one, or `undefined` to leave the store as it is.
- * Says whether it wrote, with the value now stored; throws StoreBusy after
- * `attempts` clashes in a row.
+ * wait a little (`pause`), read again and retry. `change` gets the current
+ * value (null when absent) and returns the new one, or `undefined` to leave
+ * the store as it is. Says whether it wrote, with the value now stored;
+ * throws StoreBusy after `attempts` clashes in a row.
  */
 export async function update<T>(
   kv: KV,
   key: string,
   change: (current: unknown) => T | undefined,
   attempts = 6,
+  pause: Pause = jitter,
 ): Promise<{ written: true; value: T } | { written: false; value: unknown }> {
   for (let i = 0; i < attempts; i++) {
     const hit = await kv.get(key);
@@ -130,6 +140,7 @@ export async function update<T>(
     if (next === undefined) return { written: false, value: current };
     const ok = hit ? await kv.replace(key, next, hit.etag) : await kv.create(key, next);
     if (ok) return { written: true, value: next };
+    if (i < attempts - 1) await pause(i);
   }
   throw new StoreBusy(key);
 }

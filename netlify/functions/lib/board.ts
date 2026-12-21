@@ -5,7 +5,8 @@
  *
  * A player is the sha256 of their device token (handler.ts). It is stored
  * so a player's entry can be raised, renamed or removed, and never leaves
- * the server: the public view has rank, name, best and when.
+ * the server: the public view has rank, name and best. When each streak was
+ * set is kept for ties and the player's own download, and not shown.
  *
  * Order: longer streak first; on a tie, whoever reached it first.
  */
@@ -99,7 +100,7 @@ export function withName(current: unknown, player: string, name: string): Board 
 export function ranked(current: unknown, show = BOARD_SHOW): BoardEntry[] {
   return sorted(asBoard(current).entries)
     .slice(0, show)
-    .map((e, i) => ({ rank: i + 1, name: e.name, best: e.best, at: e.at }));
+    .map((e, i) => ({ rank: i + 1, name: e.name, best: e.best }));
 }
 
 /** The player's place among the top `show`, or null. */

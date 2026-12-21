@@ -6,12 +6,15 @@
  *   (type it, or pick it from four). Each mode has its own pool of sentences
  *   (owner, 21 December 2026: "the sentences for multiple choice and type it
  *   should be separate so no extra advantage to people who play them").
- * - It shows one sentence at a time and never repeats one. It also prefers
- *   sentences this player has not been shown in earlier games of the mode
- *   (`avoid`), so starting again gives no head start.
+ * - It shows one sentence at a time and never repeats one.
  * - The streak decides how hard the next sentence is: level 1 for a streak
- *   of 0 to 4, level 2 for 5 to 11, level 3 from 12. When a level runs out,
- *   the nearest level with sentences left is used.
+ *   of 0 to 4, level 2 for 5 to 11, level 3 from 12. When a level runs out
+ *   in this run, the nearest level with sentences left is used.
+ * - Within that level it prefers sentences this player has not been shown
+ *   in any earlier game of the mode (`avoid`, their record). A sentence joins
+ *   the record the moment it is shown, so leaving a game counts as playing
+ *   it (review of main, AM.17). Each level is its own cycle: once every
+ *   sentence of a level has been shown, that level starts again (AM.18).
  * - A correct answer adds one to the streak. In Type it, a close guess gets
  *   one more try at that sentence. A wrong answer, or giving up, ends the run.
  * - Solving every sentence in the deck ends the run as a perfect run.
@@ -29,7 +32,7 @@ export interface Puzzle {
   accept?: readonly string[];
   mess: string;
   level: Level;
-  /** Hand-written wrong choices for Pick it; made from the mess when absent. */
+  /** Pick it: the three wrong choices (scripts/make-decoys.mts). */
   decoys?: readonly string[];
 }
 
@@ -47,7 +50,7 @@ export interface Run {
   seen: string[];
   /** Who plays (a hash, as on the boards), or null when unknown; set at the start. */
   player?: string | null;
-  /** Sentences this player was shown in earlier games of this mode, taken at the start. */
+  /** The player's record of sentences shown in this mode (recordAfter), as of this run's last sentence. */
   avoid?: string[];
   /** Type it: the close-guess retry for the current sentence has been used. */
   closeUsed: boolean;
@@ -56,6 +59,11 @@ export interface Run {
   perfect: boolean;
   /** The final streak has been put on the leaderboard. */
   submitted: boolean;
+  /** Who put it there, and under which name, so their own retry can finish the writes. */
+  submittedBy?: string;
+  submittedName?: string;
+  /** The name the player's entries showed before this game, so a retry can finish a rename. */
+  submittedOver?: string | null;
 }
 
 export const LEVEL_2_FROM = 5;
@@ -95,23 +103,51 @@ export function poolOf(puzzles: readonly Puzzle[], mode: Mode): Puzzle[] {
 }
 
 /**
- * `pool` is one mode's. Never one `seen` in this run; and, while there are
- * others left, never one in `avoid` (shown to this player in earlier games).
+ * `pool` is one mode's. Never one `seen` in this run. The level comes first:
+ * the one the streak calls for, or the nearest with sentences left in this
+ * run (a tie goes to the harder: the streak earned it). Within it, one not in
+ * `avoid` (the player's record) while any are left.
  */
 export function pickNext(pool: readonly Puzzle[], seen: readonly string[], streak: number, rng: Rng, avoid: readonly string[] = []): Puzzle | null {
   const inRun = new Set(seen);
   const notInRun = pool.filter((p) => !inRun.has(p.id));
   if (notInRun.length === 0) return null;
-  const before = new Set(avoid);
-  const fresh = notInRun.filter((p) => !before.has(p.id));
-  const left = fresh.length > 0 ? fresh : notInRun;
   const want = levelFor(streak);
   const gap = (p: Puzzle) => Math.abs(p.level - want);
-  const nearest = Math.min(...left.map(gap));
-  // Ties between a level above and below go to the harder one: the streak earned it.
-  const atGap = left.filter((p) => gap(p) === nearest);
+  const nearest = Math.min(...notInRun.map(gap));
+  const atGap = notInRun.filter((p) => gap(p) === nearest);
   const top = Math.max(...atGap.map((p) => p.level));
-  return pickOne(atGap.filter((p) => p.level === top), rng);
+  const level = atGap.filter((p) => p.level === top);
+  const before = new Set(avoid);
+  const fresh = level.filter((p) => !before.has(p.id));
+  return pickOne(fresh.length > 0 ? fresh : level, rng);
+}
+
+/**
+ * The player's record of sentences shown in a mode, once `served` has been
+ * shown: ids no longer in the pool dropped, `served` added. `restart` says
+ * the pick found nothing new left at `served`'s level (it came from the
+ * run's own copy of the record, which the pick used): then that level's cycle
+ * starts again, its other ids going except those shown in this run (`inRun`).
+ * It is decided by the pick, not read off the stored record, which another
+ * game of the mode may have added to since (review, AM.25).
+ * The record never holds more than the pool.
+ */
+export function recordAfter(record: readonly string[], served: Puzzle, pool: readonly Puzzle[], inRun: readonly string[], restart: boolean): string[] {
+  const live = new Set(pool.map((p) => p.id));
+  let kept = record.filter((id) => live.has(id));
+  if (restart) {
+    const sameLevel = new Set(pool.filter((p) => p.level === served.level).map((p) => p.id));
+    const thisRun = new Set(inRun);
+    kept = kept.filter((id) => !sameLevel.has(id) || thisRun.has(id));
+  }
+  return [...new Set([...kept, served.id])];
+}
+
+/** Two records of one mode as one (a device's joining an account's), without ids no longer in the pool. */
+export function recordsMerged(a: readonly string[], b: readonly string[], pool: readonly Puzzle[]): string[] {
+  const live = new Set(pool.map((p) => p.id));
+  return [...new Set([...a, ...b])].filter((id) => live.has(id));
 }
 
 export function words(text: string): string[] {
@@ -126,41 +162,17 @@ export function changedPositions(p: Pick<Puzzle, 'answer' | 'mess'>): number[] {
 }
 
 /**
- * Three wrong choices for Pick it. Each is the answer with some of the
- * mess's words left in, so every choice looks nearly right and the player
- * has to spot the one with every word fixed. Easier levels leave more
- * wrong words in: two in each choice at level 1; two, one and one at
- * level 2; one in each at level 3.
+ * The three wrong choices for Pick it: written into data/*.json by
+ * scripts/make-decoys.mts (data/README.md says how they are made). They
+ * differ from the answer at two places, with a real word at each that is
+ * as far from the mess's word as the right word is, so no count of words in
+ * common with the mess, or of how often a word is shown, picks the answer
+ * (review of main, AM.1). The same sentence always has the same three; only
+ * their order changes.
  */
 export function decoysFor(p: Puzzle, rng: Rng): string[] {
-  if (p.decoys && p.decoys.length >= CHOICES - 1) return shuffle(p.decoys, rng).slice(0, CHOICES - 1);
-  const a = words(p.answer);
-  const m = words(p.mess);
-  const changed = changedPositions(p);
-  const sizes = p.level === 1 ? [2, 2, 2] : p.level === 2 ? [2, 1, 1] : [1, 1, 1];
-  const used = new Set<string>([normalize(p.answer)]);
-  const out: string[] = [];
-  const build = (keep: number[]) => a.map((w, i) => (keep.includes(i) ? m[i] : w)).join(' ');
-  for (const size of sizes) {
-    const n = Math.min(size, changed.length);
-    // Try random sets of positions; fall back to any unused one so three are always found.
-    let made: string | null = null;
-    for (let tries = 0; tries < 20 && !made; tries++) {
-      const candidate = build(shuffle(changed, rng).slice(0, n));
-      if (!used.has(normalize(candidate))) made = candidate;
-    }
-    for (let i = 0; !made && i < changed.length; i++) {
-      for (let j = i; !made && j < changed.length; j++) {
-        const candidate = build(i === j ? [changed[i]] : [changed[i], changed[j]]);
-        if (!used.has(normalize(candidate))) made = candidate;
-      }
-    }
-    if (made) {
-      used.add(normalize(made));
-      out.push(made);
-    }
-  }
-  return out;
+  if (!p.decoys || p.decoys.length < CHOICES - 1) throw new Error(`Pick it sentence ${p.id} has no wrong choices`);
+  return shuffle(p.decoys, rng).slice(0, CHOICES - 1);
 }
 
 export function choicesFor(p: Puzzle, rng: Rng): string[] {
@@ -225,16 +237,6 @@ export type Answer = { kind: 'text'; text: string } | { kind: 'choice'; index: n
 function ended(run: Run, now: Date, perfect: boolean): Run {
   // The snapshot of earlier games is not needed once the run is over.
   return { ...run, status: 'over', current: null, choices: null, closeUsed: false, endedAt: now.toISOString(), perfect, avoid: [] };
-}
-
-/**
- * The player's record of sentences shown in a mode, after a run: the run's
- * added to it. Once it holds the whole pool, a new cycle starts from this
- * run's alone, so the record never grows past the pool.
- */
-export function seenAfter(before: readonly string[], run: readonly string[], poolSize: number): string[] {
-  const all = [...new Set([...before, ...run])];
-  return all.length >= poolSize ? [...new Set(run)] : all;
 }
 
 /**

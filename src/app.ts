@@ -317,7 +317,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         ui.nameForm.hidden = false;
         ui.name.value = cleanName(raw);
         ui.name.focus();
-      } else if (code !== 'already-submitted') {
+      } else if (code !== 'already-submitted' && code !== 'not-your-game') {
         ui.nameForm.hidden = false;
       }
     } finally {
@@ -349,11 +349,12 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         : 'No streaks yet. Be the first!';
   }
 
-  function loadBoard(): Promise<void> {
+  /** `fresh`: right after the player's own change, past any cached copy. */
+  function loadBoard(fresh = false): Promise<void> {
     const want = { mode: boardMode, period };
     ui.boardStatus.className = 'status';
     ui.boardStatus.textContent = 'Loading the leaderboard…';
-    boardLoad = deps.api.board(want.mode, want.period).then(
+    boardLoad = deps.api.board(want.mode, want.period, fresh).then(
       (r) => {
         // A newer choice of game or period wins over a slow older answer.
         if (want.mode === boardMode && want.period === period) renderBoard(r.entries);
@@ -381,17 +382,32 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.forgetStatus.textContent = 'Getting your data…';
     try {
       const who = await identity();
-      const me = await deps.api.me(who);
+      const mine = await deps.api.mine(who);
       const data = {
         app: 'Autocomplete Mess',
         address: 'https://autocomplete-mess.hintwise.org/',
         exportedAt: new Date().toISOString(),
-        player: who.session ? 'your HintWise account' : 'this device',
-        name: me.name,
-        bestStreaks: Object.fromEntries(Object.entries(me.best).map(([m, n]) => [MODE_LABEL[m as Mode], n])),
+        player: who.session ? 'your HintWise account' : 'this browser',
+        name: mine.name,
+        bestStreaks: Object.fromEntries(Object.entries(mine.best).map(([m, n]) => [MODE_LABEL[m as Mode], n])),
+        recordMadeAt: mine.createdAt,
+        recordChangedAt: mine.updatedAt,
+        sentencesShown: {
+          about: 'Ids of the sentences you have been shown in each game, kept so they do not come back. An id names a sentence in the game’s list; it is not the sentence.',
+          ...Object.fromEntries(Object.entries(mine.shown).map(([m, ids]) => [MODE_LABEL[m as Mode], { count: ids.length, ids }])),
+        },
+        boardEntries: mine.entries.map((e) => ({
+          game: MODE_LABEL[e.mode],
+          board: e.period === 'all' ? 'all time' : `week ${e.week ?? ''}`.trim(),
+          name: e.name,
+          streak: e.best,
+          setAt: e.at,
+          place: e.rank,
+        })),
       };
       (deps.download ?? ((f, t) => saveFile(doc, f, t)))('autocomplete-mess-my-data.json', `${JSON.stringify(data, null, 2)}\n`);
-      ui.forgetStatus.textContent = me.name ? 'Downloaded: your name and best streaks.' : 'Downloaded. Nothing is stored for you yet.';
+      const stored = mine.name || Object.keys(mine.shown).length > 0;
+      ui.forgetStatus.textContent = stored ? 'Downloaded: everything stored for you.' : 'Downloaded. Nothing is stored for you yet.';
     } catch (err) {
       ui.forgetStatus.className = 'status error';
       ui.forgetStatus.textContent = message(err);
@@ -404,12 +420,26 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.forgetYes.disabled = true;
     ui.forgetStatus.className = 'status';
     ui.forgetStatus.textContent = 'Removing…';
+    // A game on screen ends with it, so it cannot write the record again.
+    const open = ui.play.hidden ? null : runId;
+    const elsewhere = 'A name put on the board from another device or browser has to be removed there.';
     try {
-      await deps.api.forget(await identity());
+      const shown = { mode: boardMode, period };
+      const r = await deps.api.forget(await identity(), open, shown);
       deps.local.forget();
       ui.forgetConfirm.hidden = true;
-      ui.forgetStatus.textContent = 'Done. Your name and streaks are gone from every board, and this device starts fresh.';
-      void loadBoard();
+      ui.forgetStatus.textContent = r.onBoard
+        ? 'Done. Your name and streaks are gone from every board, and this device starts fresh.'
+        : r.forgotten
+          ? `This browser had no name on the board. Its record of sentences shown is removed, and it starts fresh. ${elsewhere}`
+          : `Nothing was stored for this browser, so nothing was removed. ${elsewhere}`;
+      if (open) {
+        runId = null;
+        show('setup');
+      }
+      // The board as the server now has it; a cached copy could still show the name.
+      if (r.board && shown.mode === boardMode && shown.period === period) renderBoard(r.board);
+      else void loadBoard(true);
     } catch (err) {
       ui.forgetStatus.className = 'status error';
       ui.forgetStatus.textContent = message(err);

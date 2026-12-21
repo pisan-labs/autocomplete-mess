@@ -16,7 +16,8 @@ All of it is in the repository:
   sign-in values (used only once sign-in is switched on).
 - **No secrets and no environment variables** to set in Netlify.
 - **Functions:** `api` (every `/api/*` address) and `cleanup` (scheduled
-  daily: old games, hourly counters, weekly boards older than eight weeks).
+  hourly: the counters of hours gone by, weekly boards older than two weeks,
+  games from before yesterday; it stops at 20 seconds and logs what is left).
 - **Netlify Blobs:** one site store, `autocomplete-mess`, made on first use.
   Nothing to set up.
 - **No Supabase schema, no migration, no gateway row.** The app calls no model.
@@ -42,9 +43,17 @@ curl -s https://autocomplete-mess.hintwise.org/ | grep -c data-site-footer
 prints `1`.
 
 ```bash
-curl -s -X POST https://autocomplete-mess.hintwise.org/api/runs -H 'content-type: application/json' -d '{"mode":"sayings-type"}'
+curl -s -X POST https://autocomplete-mess.hintwise.org/api/runs -H 'content-type: application/json' -d '{"mode":"sayings-type","token":"LiveCheckLiveCheckLiveCheckLiveCheckLiveChe"}'
 ```
-answers 201 with a `runId` and a `puzzle`, and no answer in it.
+answers 201 with a `runId` and a `puzzle`, and no answer in it. The token is
+any 43 letters, digits, `-` or `_` (a browser makes a random one); without a
+token, a start answers 400 `bad-token`. The check leaves that token a record
+of one sentence shown: remove it with
+
+```bash
+curl -s -X POST https://autocomplete-mess.hintwise.org/api/forget -H 'content-type: application/json' -d '{"token":"LiveCheckLiveCheckLiveCheckLiveCheckLiveChe"}'
+```
+which answers 200 with `"forgotten":true`.
 
 ```bash
 curl -s 'https://autocomplete-mess.hintwise.org/api/board?mode=sayings-type&period=week'
@@ -83,10 +92,17 @@ npm ci
 NETLIFY_SITE_ID=<the site's id> NETLIFY_AUTH_TOKEN=<a Netlify personal access token> npm run remove-name -- "The Name"
 ```
 
-It frees the name, takes it off every board, and clears it from its holder's
-record so their next score asks for a new one. The logic is tested
-(`test/moderate.test.ts`); the script itself has not been run against a live
-store, because none exists yet. Never paste the token into a chat or a file.
+It takes the name off every board, clears it from its holder's record so
+their next score asks for a new one, and keeps the name refused, for its
+holder and for anyone else. To let a removed name be used again:
+
+```bash
+NETLIFY_SITE_ID=<the site's id> NETLIFY_AUTH_TOKEN=<a Netlify personal access token> npm run remove-name -- --allow "The Name"
+```
+
+The logic is tested (`test/moderate.test.ts`); the script itself has not yet
+been run against the live store. Never paste the token into a chat or a
+file.
 
 ## Turning on sign-in
 

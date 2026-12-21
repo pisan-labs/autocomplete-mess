@@ -8,8 +8,18 @@ export const TOKEN_A = 'A'.repeat(43);
 export const TOKEN_B = 'B'.repeat(43);
 export const USER_ID = 'a1b2c3d4-e5f6-4789-a012-b3c4d5e6f789';
 
-const S = (id: string, style: 'type' | 'pick', level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'sayings', style, level, answer, mess });
-const T = (id: string, style: 'type' | 'pick', level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'texts', style, level, answer, mess });
+/** Pick it's three wrong choices: the answer with its first and last words changed, as the real ones change two words. */
+function decoys(answer: string): string[] {
+  const w = answer.split(' ');
+  const swap = (first: boolean, last: boolean) => [first ? 'Zz' : w[0], ...w.slice(1, -1), last ? 'zz' : w[w.length - 1]].join(' ');
+  return [swap(true, false), swap(false, true), swap(true, true)];
+}
+const S = (id: string, style: 'type' | 'pick', level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({
+  id, deck: 'sayings', style, level, answer, mess, ...(style === 'pick' ? { decoys: decoys(answer) } : {}),
+});
+const T = (id: string, style: 'type' | 'pick', level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({
+  id, deck: 'texts', style, level, answer, mess, ...(style === 'pick' ? { decoys: decoys(answer) } : {}),
+});
 
 /** Small pools, one per game, so tests can solve every sentence. */
 export const TEST_PUZZLES: Puzzle[] = [
@@ -70,9 +80,9 @@ export function harness(over: Partial<Deps> = {}): Harness {
   };
 }
 
-/** A run played to its end with `solved` right answers, then a miss. */
-export async function finishedRun(h: Harness, solved: number, mode = 'sayings-type'): Promise<string> {
-  const start = await h.call('POST', '/api/runs', { mode });
+/** A run played by `token`'s player to its end with `solved` right answers, then a miss. */
+export async function finishedRun(h: Harness, solved: number, mode = 'sayings-type', token = TOKEN_A): Promise<string> {
+  const start = await h.call('POST', '/api/runs', { mode, token });
   const runId = start.body.runId as string;
   let puzzle = start.body.puzzle as { mess: string };
   for (let i = 0; i < solved; i++) {

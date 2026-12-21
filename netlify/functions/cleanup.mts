@@ -1,4 +1,4 @@
-/** A scheduled function: tidies the store once a day (lib/cleanup.ts). */
+/** A scheduled function: tidies the store every hour (lib/cleanup.ts). */
 import { getStore } from '@netlify/blobs';
 import type { Config } from '@netlify/functions';
 import { cleanup } from './lib/cleanup';
@@ -6,11 +6,13 @@ import { BlobsKV } from './lib/store';
 
 export default async (): Promise<Response> => {
   const kv = new BlobsKV(getStore({ name: 'autocomplete-mess', consistency: 'strong' }));
-  const counts = await cleanup(kv, new Date());
-  console.log(`cleanup: removed ${counts.runs} runs, ${counts.rates} rate counters, ${counts.weeks} old weekly boards`);
+  const done = await cleanup(kv, new Date());
+  const left = done.left ? `; ${done.left} old keys left for the next run (time ran out)` : '';
+  const unlisted = done.unlisted.length ? `; not reached: ${done.unlisted.join(', ')}` : '';
+  console.log(`cleanup: removed ${done.rates} hourly counters, ${done.weeks} old weekly boards, ${done.runs} runs${left}${unlisted}`);
   return new Response(null, { status: 204 });
 };
 
 export const config: Config = {
-  schedule: '@daily',
+  schedule: '@hourly',
 };

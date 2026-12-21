@@ -18,7 +18,8 @@
     "lint": "eslint src test e2e netlify scripts",
     "e2e": "playwright test",
     "check": "npm run lint && npm run typecheck && npm run coverage && npm run build",
-    "remove-name": "tsx scripts/remove-name.mts"
+    "remove-name": "tsx scripts/remove-name.mts",
+    "decoys": "tsx scripts/make-decoys.mts"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.12",
@@ -38,7 +39,8 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.75.0",
     "vite": "^6.4.6",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "wordlist-english": "1.2.1"
   },
   "overrides": {
     "@axe-core/playwright": {

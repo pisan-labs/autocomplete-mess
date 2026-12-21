@@ -1,0 +1,390 @@
+/**
+ * The game's API, as a pure function of the request and its dependencies,
+ * so tests and the local dev server (vite.config.ts) run exactly this code:
+ *
+ *   POST /api/runs            { mode }                     start a run: the first sentence
+ *   POST /api/runs/guess      { runId, guess | choice }    judge an answer (game.ts)
+ *   POST /api/runs/give-up    { runId }                    end the run, show the answer
+ *   POST /api/scores          { runId, name, token? }      put a finished run on its mode's boards
+ *   POST /api/me              { token? }                   the player's name and best streaks
+ *   POST /api/forget          { token? }                   remove this player everywhere
+ *   GET  /api/board?mode=&period=all|week                  a leaderboard, top 20
+ *
+ * Who the player is: a signed-in player sends their HintWise session as
+ * `Authorization: Bearer`, and is their account (auth.ts); anyone else
+ * sends `token`, a random value their browser made and keeps, and is that
+ * device. Either way the store keeps only a sha256 of it.
+ *
+ * The run lives on the server, so the browser never holds an answer before
+ * its guess, and a streak on the board is one the server counted.
+ * Every body is capped at MAX_BODY_BYTES before it is parsed. Errors are
+ * JSON `{ error, message }`, the message in plain words for the player.
+ */
+import {
+  deckOfMode,
+  isMode,
+  MODES,
+  type BoardResponse,
+  type ForgetResult,
+  type MeResult,
+  type Mode,
+  type Period,
+  type ScoreResult,
+  type StartResponse,
+} from '../../../src/shared/api';
+import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
+import { bearerToken, type VerifyUser } from './auth';
+import { isBlockedName } from './blocklist';
+import { asBoard, boardKey, isoWeek, rankOf, ranked, withoutPlayer, withScore, type StoredEntry } from './board';
+import { applyAnswer, CHOICES, deckOf, giveUp, isRun, newRun, pickNext, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
+import { isToken, newRunId, runKey } from './ids';
+import { update, type KV } from './store';
+
+export interface Deps {
+  kv: KV;
+  puzzles: readonly Puzzle[];
+  now: () => Date;
+  rng: Rng;
+  randomId: () => string;
+  sha256Hex: (text: string) => Promise<string>;
+  /** Checks a HintWise session; absent while sign-in is switched off. */
+  verifyUser?: VerifyUser;
+  /** The visitor's IP, for the hourly limit on new runs; no limit when unknown. */
+  clientIp?: string;
+  log?: (message: string) => void;
+}
+
+export const MAX_BODY_BYTES = 2_048;
+export const MAX_GUESS_CHARS = 300;
+/** New runs per visitor per hour: generous for a person, a wall for a script. */
+export const STARTS_PER_HOUR = 120;
+
+export function json(status: number, body: unknown, cache = 'no-store'): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': cache },
+  });
+}
+
+export function fail(status: number, error: string, message: string): Response {
+  return json(status, { error, message });
+}
+
+class HttpError extends Error {
+  constructor(readonly response: Response) {
+    super('http error');
+  }
+}
+
+function reject(status: number, error: string, message: string): never {
+  throw new HttpError(fail(status, error, message));
+}
+
+const UNREADABLE = 'The game sent something it could not read. Please reload the page.';
+
+/** The body as a JSON object, read up to MAX_BODY_BYTES and no further. */
+export async function readBody(req: Request): Promise<Record<string, unknown>> {
+  const declared = Number(req.headers.get('content-length') ?? '0');
+  if (declared > MAX_BODY_BYTES) reject(413, 'too-large', 'That was too long to send.');
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (req.body) {
+    const reader = req.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        await reader.cancel();
+        reject(413, 'too-large', 'That was too long to send.');
+      }
+      chunks.push(value);
+    }
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    bytes.set(c, at);
+    at += c.byteLength;
+  }
+  const text = new TextDecoder().decode(bytes);
+  let parsed: unknown;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    reject(400, 'bad-json', UNREADABLE);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) reject(400, 'bad-json', UNREADABLE);
+  return parsed as Record<string, unknown>;
+}
+
+type Route = 'start' | 'guess' | 'give-up' | 'score' | 'me' | 'forget' | 'board';
+
+const ROUTES: Readonly<Record<string, { route: Route; method: 'GET' | 'POST' }>> = {
+  '/api/runs': { route: 'start', method: 'POST' },
+  '/api/runs/guess': { route: 'guess', method: 'POST' },
+  '/api/runs/give-up': { route: 'give-up', method: 'POST' },
+  '/api/scores': { route: 'score', method: 'POST' },
+  '/api/me': { route: 'me', method: 'POST' },
+  '/api/forget': { route: 'forget', method: 'POST' },
+  '/api/board': { route: 'board', method: 'GET' },
+};
+
+export async function handle(req: Request, deps: Deps): Promise<Response> {
+  const url = new URL(req.url);
+  const match = ROUTES[url.pathname.replace(/\/+$/, '')];
+  if (!match) return fail(404, 'not-found', 'No such address.');
+  if (req.method !== match.method) return fail(405, 'method', `Use ${match.method} here.`);
+  const log = deps.log ?? ((m: string) => console.error(m));
+  try {
+    if (match.route === 'board') return await board(url.searchParams, deps);
+    const body = await readBody(req);
+    switch (match.route) {
+      case 'start':
+        return await start(body, deps);
+      case 'guess':
+        return await guess(body, deps);
+      case 'give-up':
+        return await surrender(body, deps);
+      case 'score':
+        return await score(req, body, deps);
+      case 'me':
+        return await me(req, body, deps);
+      case 'forget':
+        return await forget(req, body, deps);
+    }
+  } catch (err) {
+    if (err instanceof HttpError) return err.response;
+    log(`api ${match.route}: ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
+    return fail(503, 'store', "The game's storage is not answering just now. Please try again in a minute.");
+  }
+}
+
+/** The player's store id: a hash of their account (signed in) or of their device token. */
+async function identify(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string> {
+  const session = bearerToken(req.headers.get('authorization'));
+  if (session) {
+    if (!deps.verifyUser) reject(401, 'sign-in-off', 'Sign-in is not available yet. You can play with a nickname.');
+    const who = await deps.verifyUser(session);
+    if (who.kind === 'user') return deps.sha256Hex(`user:${who.id}`);
+    if (who.kind === 'signed-out') reject(401, 'signed-out', 'Your sign-in has expired. Please sign in again.');
+    deps.log?.(`auth unavailable: ${who.why}`);
+    reject(503, 'auth-unavailable', 'Your sign-in could not be checked just now. Please try again in a minute.');
+  }
+  if (!isToken(body.token)) reject(400, 'bad-token', 'Please reload the page and try again.');
+  return deps.sha256Hex(`player:${body.token}`);
+}
+
+async function underHourlyLimit(deps: Deps): Promise<boolean> {
+  if (!deps.clientIp) return true;
+  const hour = deps.now().toISOString().slice(0, 13).replace(/[-T]/g, '');
+  // Only a hash prefix of the IP is kept, and only for the hour (cleanup.mts).
+  const who = (await deps.sha256Hex(`ip:${deps.clientIp}`)).slice(0, 16);
+  const result = await update(deps.kv, `rate/${hour}/${who}`, (cur) => {
+    const n = cur && typeof cur === 'object' && typeof (cur as { n?: unknown }).n === 'number' ? (cur as { n: number }).n : 0;
+    return n >= STARTS_PER_HOUR ? undefined : { n: n + 1 };
+  });
+  return result.written;
+}
+
+async function start(body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  const mode = body.mode;
+  if (!isMode(mode)) return fail(400, 'bad-mode', 'Choose a game to play.');
+  if (!(await underHourlyLimit(deps))) {
+    return fail(429, 'slow-down', 'That is a lot of games in one hour. Please take a short break and come back.');
+  }
+  const pool = deckOf(deps.puzzles, deckOfMode(mode));
+  const first = pickNext(pool, [], 0, deps.rng);
+  if (!first) return fail(503, 'no-puzzles', 'There are no sentences to play in this game just now.');
+  const now = deps.now();
+  const id = newRunId(now, deps.randomId());
+  const run = newRun(id, mode, now, first, deps.rng);
+  if (!(await deps.kv.create(runKey(id) as string, run))) {
+    return fail(503, 'store', 'The game could not start. Please try again.');
+  }
+  const out: StartResponse = { runId: id, mode, streak: 0, puzzle: toView(first, run.choices), poolSize: pool.length };
+  return json(201, out);
+}
+
+async function loadRun(body: Record<string, unknown>, deps: Deps): Promise<{ key: string; run: Run; etag: string }> {
+  const key = runKey(body.runId);
+  if (!key) reject(400, 'bad-run', 'That game could not be found. Please start a new one.');
+  const hit = await deps.kv.get(key);
+  if (!hit || !isRun(hit.value) || !isMode(hit.value.mode)) reject(404, 'run-not-found', 'That game has expired. Please start a new one.');
+  return { key, run: hit.value, etag: hit.etag };
+}
+
+function currentPuzzle(run: Run, deps: Deps): Puzzle {
+  if (run.status !== 'playing' || !run.current) reject(409, 'run-over', 'This game is over. Start a new one to play again.');
+  const p = deps.puzzles.find((x) => x.id === run.current);
+  if (!p) reject(409, 'puzzle-retired', 'This sentence was retired. Please start a new game.');
+  return p;
+}
+
+async function save(key: string, etag: string, step: Step, deps: Deps): Promise<Response> {
+  if (!(await deps.kv.replace(key, step.run, etag))) {
+    return fail(409, 'busy', 'Your last answer is still being checked. Please wait a moment.');
+  }
+  return json(200, step.response);
+}
+
+function answerFrom(body: Record<string, unknown>, run: Run): Answer {
+  if (run.choices) {
+    const index = body.choice;
+    if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= CHOICES) {
+      reject(400, 'bad-choice', 'Pick one of the four sentences.');
+    }
+    return { kind: 'choice', index };
+  }
+  const text = body.guess;
+  if (typeof text !== 'string' || !text.trim()) reject(400, 'bad-guess', 'Type your guess first.');
+  if ([...text].length > MAX_GUESS_CHARS) reject(400, 'bad-guess', `Guesses can be at most ${MAX_GUESS_CHARS} characters.`);
+  return { kind: 'text', text };
+}
+
+async function guess(body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  const { key, run, etag } = await loadRun(body, deps);
+  const puzzle = currentPuzzle(run, deps);
+  const answer = answerFrom(body, run);
+  const pool = deckOf(deps.puzzles, deckOfMode(run.mode));
+  const step = applyAnswer(run, puzzle, answer, deps.now(), (r) => pickNext(pool, r.seen, r.streak, deps.rng), deps.rng);
+  return save(key, etag, step, deps);
+}
+
+async function surrender(body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  const { key, run, etag } = await loadRun(body, deps);
+  return save(key, etag, giveUp(run, currentPuzzle(run, deps), deps.now()), deps);
+}
+
+interface PlayerRecord {
+  v: 1;
+  name: string | null;
+  best: Partial<Record<Mode, number>>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function asPlayer(x: unknown): PlayerRecord | null {
+  if (!x || typeof x !== 'object') return null;
+  const p = x as Record<string, unknown>;
+  if (!(typeof p.name === 'string' || p.name === null) || !p.best || typeof p.best !== 'object') return null;
+  const best: Partial<Record<Mode, number>> = {};
+  for (const m of MODES) {
+    const n = (p.best as Record<string, unknown>)[m];
+    if (typeof n === 'number') best[m] = n;
+  }
+  return { v: 1, name: p.name as string | null, best, createdAt: String(p.createdAt), updatedAt: String(p.updatedAt) };
+}
+
+function ownerOf(x: unknown): string | null {
+  return x && typeof x === 'object' && typeof (x as { player?: unknown }).player === 'string' ? (x as { player: string }).player : null;
+}
+
+/** Frees a name this player held, so someone else may take it. */
+async function releaseName(name: string, player: string, deps: Deps): Promise<void> {
+  const key = `name/${nameKey(name)}`;
+  const hit = await deps.kv.get(key);
+  if (hit && ownerOf(hit.value) === player) await deps.kv.delete(key);
+}
+
+async function score(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  if (typeof body.name !== 'string') return fail(400, 'bad-name', 'Choose a name for the board.');
+  const problem = nameProblem(body.name);
+  if (problem) return fail(422, 'bad-name', problem);
+  const name = cleanName(body.name);
+  if (isBlockedName(name)) return fail(422, 'name-blocked', "That name can't go on the board. Please choose another.");
+  const player = await identify(req, body, deps);
+
+  const { key, run, etag } = await loadRun(body, deps);
+  if (run.status !== 'over') return fail(409, 'run-not-over', 'Finish the game first.');
+  if (run.submitted) return fail(409, 'already-submitted', 'This game is already on the board.');
+  if (run.streak < 1) return fail(422, 'no-score', 'Solve at least one sentence to get on the board.');
+
+  const slot = `name/${nameKey(name)}`;
+  if (!(await deps.kv.create(slot, { v: 1, player }))) {
+    const holder = await deps.kv.get(slot);
+    if (!holder || ownerOf(holder.value) !== player) {
+      return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
+    }
+  }
+  // Mark the run before counting it, so two taps can't count it twice.
+  if (!(await deps.kv.replace(key, { ...run, submitted: true }, etag))) {
+    return fail(409, 'already-submitted', 'This game is already on the board.');
+  }
+
+  const now = deps.now().toISOString();
+  let oldName: string | null = null;
+  const record = await update(deps.kv, `player/${player}`, (cur): PlayerRecord => {
+    const prev = asPlayer(cur);
+    oldName = prev ? prev.name : null;
+    const best = { ...(prev ? prev.best : {}) };
+    best[run.mode] = Math.max(best[run.mode] ?? 0, run.streak);
+    return { v: 1, name, best, createdAt: prev ? prev.createdAt : now, updatedAt: now };
+  });
+  if (oldName !== null && nameKey(oldName) !== nameKey(name)) await releaseName(oldName, player, deps);
+
+  const entry: StoredEntry = { player, name, best: run.streak, at: run.endedAt ?? now };
+  const week = isoWeek(deps.now());
+  const all = (await update(deps.kv, boardKey(run.mode, 'all', week), (cur) => withScore(cur, entry))).value;
+  const wk = (await update(deps.kv, boardKey(run.mode, 'week', week), (cur) => withScore(cur, entry))).value;
+  // A new name also shows on this player's entries in the other modes' current boards.
+  if (oldName !== null && oldName !== name) await renameEverywhere(player, name, run.mode, week, deps);
+  const out: ScoreResult = {
+    mode: run.mode,
+    name,
+    streak: run.streak,
+    best: (record.written ? record.value.best[run.mode] : undefined) ?? run.streak,
+    rank: rankOf(all, player),
+    weekRank: rankOf(wk, player),
+    week,
+    board: ranked(all),
+    weekBoard: ranked(wk),
+  };
+  return json(200, out);
+}
+
+async function renameEverywhere(player: string, name: string, except: Mode, week: string, deps: Deps): Promise<void> {
+  for (const mode of MODES) {
+    if (mode === except) continue;
+    for (const period of ['all', 'week'] as const) {
+      await update(deps.kv, boardKey(mode, period, week), (cur) => {
+        const board = asBoard(cur);
+        const mine = board.entries.find((e) => e.player === player);
+        return mine && mine.name !== name ? { v: 1 as const, entries: board.entries.map((e) => (e === mine ? { ...e, name } : e)) } : undefined;
+      });
+    }
+  }
+}
+
+async function me(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  const player = await identify(req, body, deps);
+  const record = asPlayer((await deps.kv.get(`player/${player}`))?.value);
+  const out: MeResult = { name: record ? record.name : null, best: record ? record.best : {} };
+  return json(200, out);
+}
+
+async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  const player = await identify(req, body, deps);
+  const recordKey = `player/${player}`;
+  const record = await deps.kv.get(recordKey);
+  const held = asPlayer(record?.value);
+  if (held?.name) await releaseName(held.name, player, deps);
+  let removed = false;
+  // Every board still kept: each mode's all-time board and its recent weeks (cleanup.mts keeps a few).
+  for (const key of await deps.kv.keys('board/')) {
+    removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, player))).written || removed;
+  }
+  if (record) await deps.kv.delete(recordKey);
+  const out: ForgetResult = { forgotten: removed || !!record };
+  return json(200, out);
+}
+
+async function board(params: URLSearchParams, deps: Deps): Promise<Response> {
+  const mode = params.get('mode');
+  if (!isMode(mode)) return fail(400, 'bad-mode', 'Choose a game to see its board.');
+  const period: Period = params.get('period') === 'week' ? 'week' : 'all';
+  const week = isoWeek(deps.now());
+  const hit = await deps.kv.get(boardKey(mode, period, week));
+  const out: BoardResponse = { mode, period, entries: ranked(hit?.value), ...(period === 'week' ? { week } : {}) };
+  return json(200, out, 'public, max-age=10');
+}

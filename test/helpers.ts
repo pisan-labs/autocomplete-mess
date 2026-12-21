@@ -1,0 +1,83 @@
+import type { VerifyUser } from '../netlify/functions/lib/auth';
+import type { Puzzle } from '../netlify/functions/lib/game';
+import { handle, type Deps } from '../netlify/functions/lib/handler';
+import { sha256Hex } from '../netlify/functions/lib/ids';
+import { MemoryKV } from '../netlify/functions/lib/store';
+
+export const TOKEN_A = 'A'.repeat(43);
+export const TOKEN_B = 'B'.repeat(43);
+export const USER_ID = 'a1b2c3d4-e5f6-4789-a012-b3c4d5e6f789';
+
+const S = (id: string, level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'sayings', level, answer, mess });
+const T = (id: string, level: 1 | 2 | 3, answer: string, mess: string): Puzzle => ({ id, deck: 'texts', level, answer, mess });
+
+/** A small deck, so tests can solve every sentence. */
+export const TEST_PUZZLES: Puzzle[] = [
+  S('s1', 1, 'A bird in the hand is worth two in the bush', 'A bard on the band if worry tow in the brush'),
+  S('s2', 2, 'Actions speak louder than words', 'Auctions speak lauder then wards'),
+  S('s3', 3, 'Better late than never', 'Butter late then fever'),
+  T('t1', 1, 'Running late, save me a seat', 'Rubbing lame, sage me a sear'),
+];
+
+export function answerOf(mess: string): string {
+  const p = TEST_PUZZLES.find((x) => x.mess === mess);
+  if (!p) throw new Error(`no puzzle for ${mess}`);
+  return p.answer;
+}
+
+/** Signed-in users for tests: the session "good-session-token" is USER_ID. */
+export const fakeVerify: VerifyUser = async (token) => {
+  if (token === 'good-session-token') return { kind: 'user', id: USER_ID };
+  if (token === 'down-session-token') return { kind: 'unavailable', why: 'test' };
+  return { kind: 'signed-out' };
+};
+
+export interface Harness {
+  kv: MemoryKV;
+  deps: Deps;
+  clock: { now: Date };
+  call(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }>;
+}
+
+export function harness(over: Partial<Deps> = {}): Harness {
+  const kv = new MemoryKV();
+  const clock = { now: new Date('2026-12-21T12:00:00Z') };
+  let n = 0;
+  const deps: Deps = {
+    kv,
+    puzzles: TEST_PUZZLES,
+    now: () => clock.now,
+    rng: () => 0,
+    randomId: () => `id${String(++n).padStart(20, '0')}`,
+    sha256Hex,
+    verifyUser: fakeVerify,
+    log: () => {},
+    ...over,
+  };
+  return {
+    kv,
+    deps,
+    clock,
+    async call(method, path, body, headers = {}) {
+      const init: RequestInit = { method, headers: { 'content-type': 'application/json', ...headers } };
+      if (body !== undefined) init.body = typeof body === 'string' ? body : JSON.stringify(body);
+      const res = await handle(new Request(`http://localhost${path}`, init), deps);
+      return { status: res.status, body: (await res.json()) as Record<string, unknown>, headers: res.headers };
+    },
+  };
+}
+
+/** A run played to its end with `solved` right answers, then a miss. */
+export async function finishedRun(h: Harness, solved: number, mode = 'sayings-type'): Promise<string> {
+  const start = await h.call('POST', '/api/runs', { mode });
+  const runId = start.body.runId as string;
+  let puzzle = start.body.puzzle as { mess: string };
+  for (let i = 0; i < solved; i++) {
+    const r = await h.call('POST', '/api/runs/guess', { runId, guess: answerOf(puzzle.mess) });
+    puzzle = r.body.next as { mess: string };
+  }
+  await h.call('POST', '/api/runs/give-up', { runId });
+  return runId;
+}
+
+export { handle };

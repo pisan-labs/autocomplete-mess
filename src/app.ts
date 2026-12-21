@@ -422,18 +422,24 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.forgetStatus.textContent = 'Removing…';
     // A game on screen ends with it, so it cannot write the record again.
     const open = ui.play.hidden ? null : runId;
+    const elsewhere = 'A name put on the board from another device or browser has to be removed there.';
     try {
-      const r = await deps.api.forget(await identity(), open);
+      const shown = { mode: boardMode, period };
+      const r = await deps.api.forget(await identity(), open, shown);
       deps.local.forget();
       ui.forgetConfirm.hidden = true;
-      ui.forgetStatus.textContent = r.forgotten
+      ui.forgetStatus.textContent = r.onBoard
         ? 'Done. Your name and streaks are gone from every board, and this device starts fresh.'
-        : 'Nothing was stored for this browser, so nothing was removed. A name put on the board from another device or browser has to be removed there.';
+        : r.forgotten
+          ? `This browser had no name on the board. Its record of sentences shown is removed, and it starts fresh. ${elsewhere}`
+          : `Nothing was stored for this browser, so nothing was removed. ${elsewhere}`;
       if (open) {
         runId = null;
         show('setup');
       }
-      void loadBoard(true);
+      // The board as the server now has it; a cached copy could still show the name.
+      if (r.board && shown.mode === boardMode && shown.period === period) renderBoard(r.board);
+      else void loadBoard(true);
     } catch (err) {
       ui.forgetStatus.className = 'status error';
       ui.forgetStatus.textContent = message(err);

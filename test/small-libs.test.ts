@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { bearerToken, supabaseUser } from '../netlify/functions/lib/auth';
 import { isBlockedName } from '../netlify/functions/lib/blocklist';
@@ -165,7 +166,7 @@ describe('cleanup', () => {
     const drop = ['run/20261219/c', 'rate/2026122111/start-address/y', 'salt/2026122111', 'board/texts-pick/week/2026-W49'];
     for (const k of [...keep, ...drop]) await kv.create(k, {});
     const done = await cleanup(kv, new Date('2026-12-21T12:30:00Z'));
-    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, left: 0 });
+    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, left: 0, unlisted: [] });
     expect((await kv.keys('')).sort()).toEqual([...keep].sort());
     expect(KEEP_WEEKS).toBe(2);
   });
@@ -180,6 +181,24 @@ describe('cleanup', () => {
     await cleanup(kv, new Date(written.getTime() + 3_600_000 - (written.getUTCMinutes() * 60_000)));
     expect(await kv.keys('rate/')).toEqual([]);
     expect(await kv.keys('salt/')).toEqual([]);
+  });
+
+  it('deletes the hour’s random value before its counters, so the value is never what is left (AM.29)', async () => {
+    const kv = new MemoryKV();
+    for (let i = 0; i < 300; i++) await kv.create(`rate/2026122100/start-address/w/${i}`, {});
+    await kv.create('salt/2026122100', { v: 1, salt: 's' });
+    let deleted = 0;
+    const counting: KV = { get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), keys: (p) => kv.keys(p), delete: async (k) => void (deleted++, await kv.delete(k)) };
+    // Time runs out after the first batch.
+    const done = await cleanup(counting, new Date('2026-12-21T01:00:00Z'), () => (deleted > 1 ? BUDGET_MS + 1 : 0));
+    expect(await kv.get('salt/2026122100')).toBeNull();
+    expect(done.left).toBeGreaterThan(0);
+    // No listing starts after the budget, and the log can say which were not reached.
+    expect(done.unlisted).toEqual(['board/', 'run/']);
+  });
+
+  it('is scheduled every hour, which the page’s "within about an hour" depends on', () => {
+    expect(readFileSync('netlify/functions/cleanup.mts', 'utf8')).toMatch(/schedule: '@hourly'/);
   });
 
   it(`deletes ${BATCH} at a time, counters first, and stops at the time budget, saying how many are left`, async () => {

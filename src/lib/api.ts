@@ -30,8 +30,8 @@ export interface Api {
   me(who: Identity): Promise<MeResult>;
   /** Everything stored for the player, read only (Download my data). */
   mine(who: Identity): Promise<MineResult>;
-  /** `runId`: the game on screen, which ends with it. */
-  forget(who: Identity, runId?: string | null): Promise<ForgetResult>;
+  /** `runId`: the game on screen, which ends with it. `board`: the board shown, sent back as it now stands. */
+  forget(who: Identity, runId?: string | null, board?: { mode: Mode; period: Period }): Promise<ForgetResult>;
   /** `fresh` skips any cached copy: after the player's own change, they must see it. */
   board(mode: Mode, period: Period, fresh?: boolean): Promise<BoardResponse>;
 }
@@ -73,7 +73,7 @@ export function httpApi(send: typeof fetch = (...a) => fetch(...a)): Api {
     score: (runId, name, who) => post('/api/scores', { runId, name }, who),
     me: (who) => post('/api/me', {}, who),
     mine: (who) => post('/api/mine', {}, who),
-    forget: (who, runId) => post('/api/forget', runId ? { runId } : {}, who),
+    forget: (who, runId, board) => post('/api/forget', { ...(runId ? { runId } : {}), ...(board ?? {}) }, who),
     board: (mode, period, fresh = false) =>
       call(`/api/board?mode=${encodeURIComponent(mode)}&period=${period}`, {
         method: 'GET',

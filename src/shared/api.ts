@@ -93,7 +93,12 @@ export interface ScoreResult extends BoardsAfter {
 }
 
 export interface ForgetResult {
+  /** Anything was removed. */
   forgotten: boolean;
+  /** This player had a name and streaks (a record); false when only a record of sentences shown was removed. */
+  onBoard: boolean;
+  /** The board asked for, as it now stands: read from the store, so no cached copy shows the name still there. */
+  board?: BoardEntry[];
 }
 
 /** The player's name and best streak in each mode they have played. */

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../netlify/functions/lib/ids';
-import { addressPart, addressWithin, hourOf, playerWithin, STARTS_PER_HOUR } from '../netlify/functions/lib/limits';
+import { addressPart, addressWithin, hourOf, OTHER_PER_ADDRESS_HOUR, playerWithin, STARTS_PER_HOUR } from '../netlify/functions/lib/limits';
 import { MemoryKV, update, type KV } from '../netlify/functions/lib/store';
 
 const deps = (kv: KV, log: string[] = []) => ({
   kv,
   now: () => new Date('2026-12-21T09:15:00Z'),
+  rng: () => 0,
   randomId: () => 'salt-of-the-hour',
   sha256Hex,
   log: (m: string) => log.push(m),
@@ -58,7 +59,8 @@ describe('limits', () => {
     const log: string[] = [];
     const busy: KV = { ...kv, get: (k) => kv.get(k), create: async (k, v) => (k.startsWith('rate/') ? false : kv.create(k, v)), replace: async () => false, delete: (k) => kv.delete(k), keys: (p) => kv.keys(p) };
     expect(await playerWithin('p'.repeat(64), deps(busy, log))).toBe(true);
-    expect(log[0]).toMatch(/busy, let through/);
+    expect(log[0]).toBe('limit: a player counter stayed busy; let through');
+    expect(log.join()).not.toMatch(/rate\//);
   });
 
   it('passes other store failures on', async () => {
@@ -83,5 +85,32 @@ describe('update', () => {
     const r = await update(flaky, 'n', () => 1, 6, async (attempt) => void waits.push(attempt));
     expect(r.written).toBe(true);
     expect(waits).toEqual([0, 1]);
+  });
+});
+
+describe('a parallel flood from one address (AM.26)', () => {
+  it.each([10, 50, 200])('sent %i at a time, passes no more than a fifth over the limit', async (wave) => {
+    const kv = new MemoryKV();
+    // Every read waits a turn, so the requests of a wave meet on their counters.
+    const slow: KV = {
+      get: async (k) => {
+        await new Promise((r) => setTimeout(r, 0));
+        return kv.get(k);
+      },
+      create: (k, v) => kv.create(k, v),
+      replace: (k, v, e) => kv.replace(k, v, e),
+      delete: (k) => kv.delete(k),
+      keys: (p) => kv.keys(p),
+    };
+    const d = { ...deps(slow), rng: Math.random, log: () => {} };
+    let passed = 0;
+    for (let round = 0; round < 1_000; round++) {
+      const answers = await Promise.all(Array.from({ length: wave }, () => addressWithin('other', '203.0.113.9', d)));
+      const through = answers.filter(Boolean).length;
+      passed += through;
+      if (through === 0) break;
+    }
+    expect(passed).toBeGreaterThanOrEqual(OTHER_PER_ADDRESS_HOUR * 0.9);
+    expect(passed).toBeLessThanOrEqual(OTHER_PER_ADDRESS_HOUR * 1.2);
   });
 });

@@ -332,12 +332,29 @@ describe('the game page', () => {
     expect(await h.kv.keys('run/')).toHaveLength(1);
     click('forget');
     click('forget-yes');
-    await vi.waitFor(() => expect(text('forget-status')).toMatch(/^(Done|Nothing)/));
+    // Only a record of sentences shown was stored: the page says so, and that a name from elsewhere stays.
+    await vi.waitFor(() => expect(text('forget-status')).toMatch(/^This browser had no name on the board\. Its record of sentences shown is removed/));
     expect(await h.kv.keys('run/')).toEqual([]);
     expect(await h.kv.keys('seen/')).toEqual([]);
     expect(visible('setup')).toBe(true);
     expect(visible('play')).toBe(false);
-    expect(asked.at(-1)?.cache).toBe('no-store');
+    // The board came back with the answer: no GET that an edge copy could answer.
+    expect(asked).toHaveLength(1);
+    expect(text('board-status')).toBe('No streaks yet. Be the first!');
+  });
+
+  it('after Forget me, fetches the board past any cached copy when the answer has none', async () => {
+    const h = harness();
+    const asked: RequestInit[] = [];
+    const real = routed(h);
+    const api = httpApi((async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).startsWith('/api/board')) asked.push(init ?? {});
+      return handle(new Request(`http://localhost${String(url)}`, init), h.deps);
+    }) as typeof fetch);
+    setup({ api: { ...api, forget: async (who) => ({ ...(await real.forget(who)), board: undefined }) } }, h);
+    click('forget');
+    click('forget-yes');
+    await vi.waitFor(() => expect(asked.at(-1)?.cache).toBe('no-store'));
     expect(asked[0]?.cache).toBeUndefined();
   });
 

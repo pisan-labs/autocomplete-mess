@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_BODY_BYTES, MAX_GUESS_CHARS, STARTS_PER_HOUR } from '../netlify/functions/lib/handler';
-import { addressPart, OTHER_PER_ADDRESS_HOUR, STARTS_PER_ADDRESS_HOUR } from '../netlify/functions/lib/limits';
+import { addressPart, OTHER_PER_ADDRESS_HOUR, SCORES_PER_ADDRESS_HOUR, SHARDS, STARTS_PER_ADDRESS_HOUR } from '../netlify/functions/lib/limits';
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { sha256Hex } from '../netlify/functions/lib/ids';
+import { removeName } from '../netlify/functions/lib/moderate';
 import { answerOf, finishedRun, handle, harness, TEST_PUZZLES, TOKEN_A, TOKEN_B } from './helpers';
 
 describe('routing', () => {
@@ -97,18 +98,34 @@ describe('starting a run', () => {
     expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A })).status).toBe(201);
   });
 
-  async function addressCounter(h: ReturnType<typeof harness>, kind: 'start' | 'other', ip: string) {
+  /** The keys of an address's counter: SHARDS of them, each holding its share. */
+  async function addressCounters(h: ReturnType<typeof harness>, kind: 'start' | 'score' | 'other', ip: string) {
     const hour = h.clock.now.toISOString().slice(0, 13).replace(/[-T]/g, '');
     const salt = ((await h.kv.get(`salt/${hour}`))?.value as { salt: string }).salt;
-    return `rate/${hour}/${kind}-address/${(await sha256Hex(`${salt}:${addressPart(ip)}`)).slice(0, 16)}`;
+    const who = (await sha256Hex(`${salt}:${addressPart(ip)}`)).slice(0, 16);
+    return Array.from({ length: SHARDS }, (_, i) => `rate/${hour}/${kind}-address/${who}/${i}`);
+  }
+
+  async function addressCount(h: ReturnType<typeof harness>, kind: 'start' | 'score' | 'other', ip: string) {
+    let n = 0;
+    for (const key of await addressCounters(h, kind, ip)) n += ((await h.kv.get(key))?.value as { n?: number } | undefined)?.n ?? 0;
+    return n;
+  }
+
+  async function fillAddress(h: ReturnType<typeof harness>, kind: 'start' | 'score' | 'other', ip: string, limit: number) {
+    for (const key of await addressCounters(h, kind, ip)) {
+      const hit = await h.kv.get(key);
+      const value = { n: Math.ceil(limit / SHARDS) };
+      if (hit) await h.kv.replace(key, value, hit.etag);
+      else await h.kv.create(key, value);
+    }
   }
 
   it(`allows ${STARTS_PER_ADDRESS_HOUR} new runs an hour per address, and keeps no address`, async () => {
     const h = harness({ clientIp: '203.0.113.9' });
     expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A })).status).toBe(201);
-    const key = await addressCounter(h, 'start', '203.0.113.9');
-    expect((await h.kv.get(key))?.value).toEqual({ n: 1 });
-    await h.kv.replace(key, { n: STARTS_PER_ADDRESS_HOUR }, (await h.kv.get(key))!.etag);
+    expect(await addressCount(h, 'start', '203.0.113.9')).toBe(1);
+    await fillAddress(h, 'start', '203.0.113.9', STARTS_PER_ADDRESS_HOUR);
     const r = await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B });
     expect(r.status).toBe(429);
     expect(r.body.message).toMatch(/your network/);
@@ -118,12 +135,21 @@ describe('starting a run', () => {
     expect((await h.kv.keys('')).join()).not.toMatch(/203\.0\.113|198\.51\.100/);
   });
 
+  it('spreads an address’s count: when its share is full, a request counts on the next key', async () => {
+    const h = harness({ clientIp: '203.0.113.9' });
+    await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A });
+    const [k0, k1] = await addressCounters(h, 'start', '203.0.113.9');
+    await h.kv.replace(k0, { n: Math.ceil(STARTS_PER_ADDRESS_HOUR / SHARDS) }, (await h.kv.get(k0))!.etag);
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B })).status).toBe(201);
+    expect((await h.kv.get(k1))?.value).toEqual({ n: 1 });
+  });
+
   it('counts an IPv6 visitor by their /64', async () => {
     const h = harness({ clientIp: '2001:db8:1:2::a' });
     await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A });
     h.deps.clientIp = '2001:0db8:0001:0002:ffff:0:0:1';
     await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B });
-    expect((await h.kv.get(await addressCounter(h, 'start', '2001:db8:1:2::a')))?.value).toEqual({ n: 2 });
+    expect(await addressCount(h, 'start', '2001:db8:1:2::a')).toBe(2);
   });
 
   it('answers 201 or 429, never 503, to thirty starts sent at once from one address', async () => {
@@ -145,15 +171,21 @@ describe('starting a run', () => {
     expect(answers.map((a) => a.status).filter((s) => s !== 201 && s !== 429)).toEqual([]);
   });
 
-  it('counts names, Forget me and my data per address too', async () => {
+  it('counts Forget me and my data per address too, and names on the board as many as games (AM.27)', async () => {
     const h = harness({ clientIp: '203.0.113.9' });
     expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).status).toBe(200);
-    const key = await addressCounter(h, 'other', '203.0.113.9');
-    expect((await h.kv.get(key))?.value).toEqual({ n: 1 });
-    await h.kv.replace(key, { n: OTHER_PER_ADDRESS_HOUR }, (await h.kv.get(key))!.etag);
-    for (const [path, body] of [['/api/forget', { token: TOKEN_A }], ['/api/me', { token: TOKEN_A }], ['/api/scores', { runId: '20261221-' + 'a'.repeat(22), name: 'Ada', token: TOKEN_A }]] as const) {
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_A })).status).toBe(200);
+    expect(await addressCount(h, 'other', '203.0.113.9')).toBe(2);
+    await fillAddress(h, 'other', '203.0.113.9', OTHER_PER_ADDRESS_HOUR);
+    for (const [path, body] of [['/api/forget', { token: TOKEN_A }], ['/api/me', { token: TOKEN_A }], ['/api/mine', { token: TOKEN_A }]] as const) {
       expect((await h.call('POST', path, body)).status, path).toBe(429);
     }
+    // Names have their own count, at the games' limit: a full 'other' count does not stop them.
+    const runId = await finishedRun(h, 1);
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' })).status).toBe(200);
+    expect(SCORES_PER_ADDRESS_HOUR).toBe(STARTS_PER_ADDRESS_HOUR);
+    await fillAddress(h, 'score', '203.0.113.9', SCORES_PER_ADDRESS_HOUR);
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' })).status).toBe(429);
   });
 
   it('answers 503 when the store cannot create the run', async () => {
@@ -213,6 +245,44 @@ describe('a new game after earlier ones', () => {
     expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s7');
   });
 
+  it('a record write that fails after a right answer does not end the game (AM.24)', async () => {
+    const h = roomy();
+    const start = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    const real = h.kv;
+    h.deps.kv = {
+      get: (k) => real.get(k),
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => (k.startsWith('seen/') ? Promise.reject(new Error('blobs down')) : real.replace(k, v, e)),
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+    };
+    const r = await h.call('POST', '/api/runs/guess', { runId: start.body.runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ result: 'correct', streak: 1 });
+  });
+
+  it('two games of one mode open at once do not wipe a level’s record (AM.25)', async () => {
+    const h = roomy();
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }); // s1, left
+    const a = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }); // s6: game A
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }); // s7: game B, another tab
+    // Game A solves s6 and is served s7, new to its own copy but already on record from game B.
+    expect((a.body.puzzle as { id: string }).id).toBe('s6');
+    const r = await h.call('POST', '/api/runs/guess', { runId: a.body.runId, guess: 'Look before you leap' });
+    expect((r.body.next as { id: string }).id).toBe('s7');
+    // That is not "level 1 had nothing new": s1 stays on record.
+    const ids = ((await h.kv.get(`seen/${await sha256Hex(`player:${TOKEN_A}`)}/sayings-type`))?.value as { ids: string[] }).ids;
+    expect([...ids].sort()).toEqual(['s1', 's6', 's7']);
+  });
+
+  it('a game open in another tab does not write the record back after Forget me (AM.12)', async () => {
+    const h = roomy();
+    const s = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    await h.call('POST', '/api/forget', { token: TOKEN_A });
+    await h.call('POST', '/api/runs/guess', { runId: s.body.runId, guess: answerOf((s.body.puzzle as { mess: string }).mess) });
+    expect(await h.kv.keys('seen/')).toEqual([]);
+  });
+
   it('a game left open at its first sentence counts that sentence too', async () => {
     const h = roomy();
     await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
@@ -235,7 +305,7 @@ describe('a new game after earlier ones', () => {
     await h.call('POST', '/api/me', { token: TOKEN_A }, session);
     expect(await h.kv.keys('seen/')).toHaveLength(1);
     expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s6');
-    expect((await h.call('POST', '/api/forget', { token: TOKEN_B }, session)).body).toEqual({ forgotten: true });
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_B }, session)).body).toEqual({ forgotten: true, onBoard: false });
     expect(await h.kv.keys('seen/')).toEqual([]);
     expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s1');
   });
@@ -432,6 +502,109 @@ describe('scores', () => {
     expect(await h.kv.get(`name/${loser}`)).toBeNull();
   });
 
+  // Review round 2, AM.21: every send holds the name to the same checks.
+  it('a game sent again does not bring back a name the owner removed', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 1);
+    await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    await removeName(h.kv, 'Ada');
+    for (const name of ['Ada', 'Whatever']) {
+      const again = await h.call('POST', '/api/scores', { runId, name, token: TOKEN_A });
+      if (name === 'Ada') expect(again.body.error).toBe('name-blocked');
+      else expect(again.status).toBe(200);
+    }
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toEqual([{ rank: 1, name: 'Whatever', best: 1 }]);
+    expect((await h.kv.get('name/ada'))?.value).toEqual({ v: 1, removed: true });
+  });
+
+  it('a game sent again does not take back a name someone else now holds', async () => {
+    const h = harness();
+    const r1 = await finishedRun(h, 1);
+    await h.call('POST', '/api/scores', { runId: r1, name: 'Ada', token: TOKEN_A });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type'), name: 'Zed', token: TOKEN_A });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'sayings-type', TOKEN_B), name: 'Ada', token: TOKEN_B });
+    expect((await h.call('POST', '/api/scores', { runId: r1, name: 'Ada', token: TOKEN_A })).body.error).toBe('name-taken');
+    const names = ((await h.call('GET', '/api/board?mode=sayings-type')).body.entries as { name: string }[]).map((e) => e.name).sort();
+    expect(names).toEqual(['Ada', 'Zed']);
+    expect(await h.kv.get('name/zed')).not.toBeNull();
+  });
+
+  it('a retry finishes a rename the first send did not reach (AM.22)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), name: 'Ada', token: TOKEN_A });
+    const runId = await finishedRun(h, 1, 'texts-type');
+    const real = h.kv;
+    let fail = true;
+    h.deps.kv = {
+      get: (k) => real.get(k),
+      create: (k, v) => (fail && k.startsWith('board/texts-type') ? Promise.reject(new Error('blobs down')) : real.create(k, v)),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+    };
+    expect((await h.call('POST', '/api/scores', { runId, name: 'Ada L', token: TOKEN_A })).status).toBe(503);
+    fail = false;
+    expect((await h.call('POST', '/api/scores', { runId, name: 'Ada L', token: TOKEN_A })).status).toBe(200);
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toMatchObject([{ name: 'Ada L' }]);
+    expect((await h.call('GET', '/api/board?mode=sayings-type&period=week')).body.entries).toMatchObject([{ name: 'Ada L' }]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+  });
+
+  it('a rename with a game from last week also renames this week’s board of that game', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 3), name: 'Old', token: TOKEN_A });
+    h.clock.now = new Date('2026-12-27T23:59:00Z');
+    const lastWeek = await finishedRun(h, 1);
+    h.clock.now = new Date('2026-12-28T00:01:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), name: 'Old', token: TOKEN_A });
+    await h.call('POST', '/api/scores', { runId: lastWeek, name: 'New', token: TOKEN_A });
+    expect((await h.call('GET', '/api/board?mode=sayings-type&period=week')).body.entries).toMatchObject([{ name: 'New' }]);
+    expect(await h.kv.get('name/old')).toBeNull();
+  });
+
+  it('of two sends of one game under one name, the loser leaves the winner’s name reserved (AM.23)', async () => {
+    const h = harness();
+    // A holds "Ada" already from another game, so one send finds the slot its own.
+    const runId = await finishedRun(h, 1);
+    const real = h.kv;
+    let release: () => void = () => {};
+    const bothRead = new Promise<void>((r) => (release = r));
+    let reads = 0;
+    let createdFirst = false;
+    h.deps.kv = {
+      get: async (k) => {
+        if (k.startsWith('run/') && reads < 2) {
+          const hit = await real.get(k);
+          if (++reads === 2) release();
+          await bothRead;
+          return hit;
+        }
+        return real.get(k);
+      },
+      // The send that creates the slot writes the run second, so it loses.
+      create: async (k, v) => {
+        const made = await real.create(k, v);
+        if (k === 'name/ada' && made) createdFirst = true;
+        return made;
+      },
+      replace: async (k, v, e) => {
+        if (k.startsWith('run/') && createdFirst && (v as { submittedName?: string }).submittedName === 'Ada') {
+          createdFirst = false;
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        return real.replace(k, v, e);
+      },
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+    };
+    const answers = await Promise.all([
+      h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }),
+      h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }),
+    ]);
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
+    expect((await real.get('name/ada'))?.value).toMatchObject({ player: await sha256Hex(`player:${TOKEN_A}`) });
+  });
+
   it('puts a game on the week it ended in, not the week it was sent', async () => {
     const h = harness();
     h.clock.now = new Date('2026-12-27T23:59:00Z');
@@ -551,14 +724,14 @@ describe('forget me', () => {
     await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2, 'sayings-type', TOKEN_A), token: TOKEN_A, name: 'Ada' });
     await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'sayings-type', TOKEN_B), token: TOKEN_B, name: 'Bea' });
 
-    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: true });
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: true, onBoard: true });
     for (const key of await h.kv.keys('board/')) {
       expect(JSON.stringify((await h.kv.get(key))?.value), key).not.toContain('"Ada"');
     }
     expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toMatchObject([{ name: 'Bea' }]);
     expect(await h.kv.get('name/ada')).toBeNull();
     expect((await h.call('POST', '/api/me', { token: TOKEN_A })).body).toEqual({ name: null, best: {} });
-    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: false });
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: false, onBoard: false });
   });
 
   it('reads no board for a player with no record: a score writes the record first', async () => {
@@ -567,7 +740,7 @@ describe('forget me', () => {
     const read: string[] = [];
     const watched = h.kv;
     h.deps.kv = { get: (k) => (read.push(k), watched.get(k)), create: (k, v) => watched.create(k, v), replace: (k, v, e) => watched.replace(k, v, e), delete: (k) => watched.delete(k), keys: (p) => (read.push(`keys:${p}`), watched.keys(p)) };
-    expect((await h.call('POST', '/api/forget', { token: TOKEN_B })).body).toEqual({ forgotten: false });
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_B })).body).toEqual({ forgotten: false, onBoard: false });
     expect(read.filter((k) => k.includes('board'))).toEqual([]);
   });
 
@@ -581,6 +754,21 @@ describe('forget me', () => {
     expect((await h.call('POST', '/api/runs/give-up', { runId: mine })).body.error).toBe('run-not-found');
     // Nothing brings the record back.
     expect(await h.kv.keys(`seen/${await sha256Hex(`player:${TOKEN_A}`)}/`)).toEqual([]);
+  });
+
+  it('sends back the board asked for, read from the store (AM.7)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), name: 'Ada', token: TOKEN_A });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'sayings-type', TOKEN_B), name: 'Bea', token: TOKEN_B });
+    const r = await h.call('POST', '/api/forget', { token: TOKEN_A, mode: 'sayings-type', period: 'week' });
+    expect(r.body).toEqual({ forgotten: true, onBoard: true, board: [{ rank: 1, name: 'Bea', best: 1 }] });
+  });
+
+  it('says when this browser had no name on the board, though it had a record of sentences shown (AM.11)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A }); // the phone
+    await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B }); // the laptop, one game
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_B })).body).toEqual({ forgotten: true, onBoard: false });
   });
 
   it('needs a token', async () => {

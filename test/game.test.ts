@@ -90,19 +90,24 @@ describe('the record of sentences shown', () => {
   const byId = (id: string) => sayings.find((p) => p.id === id)!;
 
   it('adds each sentence as it is shown, once', () => {
-    expect(recordAfter([], byId('a1'), sayings, [])).toEqual(['a1']);
-    expect(recordAfter(['a1'], byId('b1'), sayings, ['a1', 'b1'])).toEqual(['a1', 'b1']);
+    expect(recordAfter([], byId('a1'), sayings, [], false)).toEqual(['a1']);
+    expect(recordAfter(['a1'], byId('b1'), sayings, ['a1', 'b1'], false)).toEqual(['a1', 'b1']);
   });
 
-  it('starts a level’s cycle again when a sentence of it comes round a second time, keeping this run’s', () => {
+  it('starts a level’s cycle again when the pick says it had nothing new, keeping this run’s', () => {
     // a1 and a2 were both shown; a1 again: level 1 starts over with a1, and b1 stays.
-    expect(recordAfter(['a1', 'a2', 'b1'], byId('a1'), sayings, [])).toEqual(['b1', 'a1']);
+    expect(recordAfter(['a1', 'a2', 'b1'], byId('a1'), sayings, [], true)).toEqual(['b1', 'a1']);
     // Within a run that has shown a2, a2 stays in the new cycle.
-    expect(recordAfter(['a1', 'a2', 'b1'], byId('a1'), sayings, ['a2', 'a1'])).toEqual(['a1', 'a2', 'b1']);
+    expect(recordAfter(['a1', 'a2', 'b1'], byId('a1'), sayings, ['a2', 'a1'], true)).toEqual(['a1', 'a2', 'b1']);
+  });
+
+  it('does not start a cycle again only because another game recorded the sentence first (AM.25)', () => {
+    // The stored record already has a1 (another tab showed it); this run's pick found a1 new.
+    expect(recordAfter(['a1', 'a2', 'b1'], byId('a1'), sayings, [], false)).toEqual(['a1', 'a2', 'b1']);
   });
 
   it('drops sentences a deploy retired, so they never hold a cycle open', () => {
-    expect(recordAfter(['gone1', 'gone2', 'a1'], byId('a2'), sayings, [])).toEqual(['a1', 'a2']);
+    expect(recordAfter(['gone1', 'gone2', 'a1'], byId('a2'), sayings, [], false)).toEqual(['a1', 'a2']);
     expect(recordsMerged(['a1', 'gone'], ['a1', 'b1'], sayings)).toEqual(['a1', 'b1']);
   });
 
@@ -110,7 +115,7 @@ describe('the record of sentences shown', () => {
     let record: string[] = [];
     for (let game = 0; game < 20; game++) {
       const p = pickNext(sayings, [], game % 13, first, record)!;
-      record = recordAfter(record, p, sayings, [p.id]);
+      record = recordAfter(record, p, sayings, [p.id], record.includes(p.id));
       expect(record.length).toBeLessThanOrEqual(sayings.length);
     }
   });

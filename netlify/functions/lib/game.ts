@@ -62,6 +62,8 @@ export interface Run {
   /** Who put it there, and under which name, so their own retry can finish the writes. */
   submittedBy?: string;
   submittedName?: string;
+  /** The name the player's entries showed before this game, so a retry can finish a rename. */
+  submittedOver?: string | null;
 }
 
 export const LEVEL_2_FROM = 5;
@@ -123,15 +125,18 @@ export function pickNext(pool: readonly Puzzle[], seen: readonly string[], strea
 
 /**
  * The player's record of sentences shown in a mode, once `served` has been
- * shown: ids no longer in the pool dropped, `served` added. When `served` was
- * already in it, its level had nothing new left, so that level's cycle
- * starts again: its other ids go, except those shown in this run (`inRun`).
+ * shown: ids no longer in the pool dropped, `served` added. `restart` says
+ * the pick found nothing new left at `served`'s level (it came from the
+ * run's own copy of the record, which the pick used): then that level's cycle
+ * starts again, its other ids going except those shown in this run (`inRun`).
+ * It is decided by the pick, not read off the stored record, which another
+ * game of the mode may have added to since (review, AM.25).
  * The record never holds more than the pool.
  */
-export function recordAfter(record: readonly string[], served: Puzzle, pool: readonly Puzzle[], inRun: readonly string[]): string[] {
+export function recordAfter(record: readonly string[], served: Puzzle, pool: readonly Puzzle[], inRun: readonly string[], restart: boolean): string[] {
   const live = new Set(pool.map((p) => p.id));
   let kept = record.filter((id) => live.has(id));
-  if (kept.includes(served.id)) {
+  if (restart) {
     const sameLevel = new Set(pool.filter((p) => p.level === served.level).map((p) => p.id));
     const thisRun = new Set(inRun);
     kept = kept.filter((id) => !sameLevel.has(id) || thisRun.has(id));

@@ -10,8 +10,8 @@
  *                                                          signed in, it first moves this device's
  *                                                          streaks to the account (adopt)
  *   POST /api/mine            { token? }                   everything stored for this player, read only
- *   POST /api/forget          { token?, runId? }           remove this player everywhere, and end
- *                                                          their open game
+ *   POST /api/forget          { token?, runId?, mode?,     remove this player everywhere, end their
+ *                               period? }                  open game, and send the board shown
  *   GET  /api/board?mode=&period=all|week                  a leaderboard, top 20
  *
  * Who the player is: a signed-in player sends their HintWise session as
@@ -40,7 +40,7 @@ import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
 import { bearerToken, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
 import { KEEP_WEEKS } from './cleanup';
-import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withoutPlayer, withScore, type StoredEntry } from './board';
+import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withoutPlayer, withScore, type StoredEntry } from './board';
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { addressWithin, playerWithin } from './limits';
@@ -202,8 +202,8 @@ async function identify(req: Request, body: Record<string, unknown>, deps: Deps)
 const BUSY_NETWORK = 'A great many games have come from your network this hour. Please try again in a little while.';
 
 /** The other requests that write are counted per address (limits.ts), before any work or sign-in check. */
-async function slowDownOther(deps: Deps): Promise<void> {
-  if (!(await addressWithin('other', deps.clientIp, deps))) reject(429, 'slow-down', BUSY_NETWORK);
+async function slowDown(kind: 'score' | 'other', deps: Deps): Promise<void> {
+  if (!(await addressWithin(kind, deps.clientIp, deps))) reject(429, 'slow-down', BUSY_NETWORK);
 }
 
 /**
@@ -244,11 +244,13 @@ async function start(req: Request, body: Record<string, unknown>, deps: Deps): P
   if (!first) return fail(503, 'no-puzzles', 'There are no sentences to play in this game just now.');
   const now = deps.now();
   const id = newRunId(now, deps.randomId());
-  const run = newRun(id, mode, now, first, deps.rng, player, recordAfter(record, first, pool, []));
+  // The pick takes a sentence already on record only when its level has nothing new left.
+  const restart = record.includes(first.id);
+  const run = newRun(id, mode, now, first, deps.rng, player, recordAfter(record, first, pool, [], restart));
   if (!(await deps.kv.create(runKey(id) as string, run))) {
     return fail(503, 'store', 'The game could not start. Please try again.');
   }
-  await remember(player, mode, first, [], deps);
+  await remember(player, mode, first, [], restart, true, deps);
   const out: StartResponse = { runId: id, mode, streak: 0, puzzle: toView(first, run.choices), poolSize: pool.length };
   return json(201, out);
 }
@@ -273,16 +275,22 @@ function currentPuzzle(run: Run, deps: Deps): Puzzle {
  * game ends: a game left open has shown its sentences, and the answers of
  * those solved, all the same (review of main, AM.17).
  */
-async function remember(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], deps: Deps): Promise<void> {
+async function remember(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, create: boolean, deps: Deps): Promise<void> {
   const pool = poolOf(deps.puzzles, mode);
-  await update(deps.kv, seenKey(player, mode), (cur) => ({ v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun) }));
+  try {
+    // At a right answer the record must still exist: Forget me in another tab removed it, and it stays removed (AM.12).
+    await update(deps.kv, seenKey(player, mode), (cur) => (cur === null && !create ? undefined : { v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun, restart) }));
+  } catch (err) {
+    // The game has already moved on (the run is written), so the answer goes out; the run's own copy keeps the sentence (AM.24).
+    deps.log?.(`api record: ${err instanceof Error ? err.name : 'error'}; the run keeps its copy`);
+  }
 }
 
-async function save(key: string, etag: string, step: Step, deps: Deps, served: Puzzle | null = null): Promise<Response> {
+async function save(key: string, etag: string, step: Step, deps: Deps, served: Puzzle | null = null, restart = false): Promise<Response> {
   if (!(await deps.kv.replace(key, step.run, etag))) {
     return fail(409, 'busy', 'Your last answer is still being checked. Please wait a moment.');
   }
-  if (served && step.run.player) await remember(step.run.player, step.run.mode, served, step.run.seen, deps);
+  if (served && step.run.player) await remember(step.run.player, step.run.mode, served, step.run.seen, restart, false, deps);
   return json(200, step.response);
 }
 
@@ -309,8 +317,9 @@ async function guess(body: Record<string, unknown>, deps: Deps): Promise<Respons
   // A right answer that brings a new sentence: the run keeps its copy of the record up to date,
   // so its next pick still prefers what is new to the player.
   const served = step.run.current !== run.current ? (pool.find((p) => p.id === step.run.current) ?? null) : null;
-  if (served && step.run.player) step.run = { ...step.run, avoid: recordAfter(run.avoid ?? [], served, pool, step.run.seen) };
-  return save(key, etag, step, deps, served);
+  const restart = !!served && (run.avoid ?? []).includes(served.id);
+  if (served && step.run.player) step.run = { ...step.run, avoid: recordAfter(run.avoid ?? [], served, pool, step.run.seen, restart) };
+  return save(key, etag, step, deps, served, restart);
 }
 
 async function surrender(body: Record<string, unknown>, deps: Deps): Promise<Response> {
@@ -356,13 +365,30 @@ function isRemoved(x: unknown): boolean {
 
 const NAME_REFUSED = "That name can't go on the board. Please choose another.";
 
+/**
+ * Holds `name` for `player`: taken now, or theirs already. A removed name, or
+ * one someone else holds, answers as a refusal instead.
+ */
+async function claimName(name: string, player: string, deps: Deps): Promise<'created' | 'held' | Response> {
+  const slot = `name/${nameKey(name)}`;
+  for (let tries = 0; tries < 2; tries++) {
+    if (await deps.kv.create(slot, { v: 1, player })) return 'created';
+    const holder = await deps.kv.get(slot);
+    if (!holder) continue; // freed between the two calls: try once more
+    if (isRemoved(holder.value)) return fail(422, 'name-blocked', NAME_REFUSED);
+    if (ownerOf(holder.value) === player) return 'held';
+    break;
+  }
+  return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
+}
+
 async function score(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   if (typeof body.name !== 'string') return fail(400, 'bad-name', 'Choose a name for the board.');
   const problem = nameProblem(body.name);
   if (problem) return fail(422, 'bad-name', problem);
   const name = cleanName(body.name);
   if (isBlockedName(name)) return fail(422, 'name-blocked', NAME_REFUSED);
-  await slowDownOther(deps);
+  await slowDown('score', deps);
   const { player, device } = await whoIs(req, body, deps);
 
   const { key, run, etag } = await loadRun(body, deps);
@@ -372,25 +398,26 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
     return fail(403, 'not-your-game', 'This game was started somewhere else. Start a new game here to go on the board.');
   }
   if (run.streak < 1) return fail(422, 'no-score', 'Solve at least one sentence to get on the board.');
-  if (run.submitted) {
-    // The same player sending again after a failure part-way: do the writes again, under the name used then.
-    if (run.submittedBy !== player || !run.submittedName) return fail(409, 'already-submitted', 'This game is already on the board.');
-    return json(200, await countScore(run, player, run.submittedName, deps));
-  }
+  // Put on the board by someone else, or before a game recorded who scored it: done.
+  if (run.submitted && run.submittedBy !== player) return fail(409, 'already-submitted', 'This game is already on the board.');
 
-  const slot = `name/${nameKey(name)}`;
-  const reserved = await deps.kv.create(slot, { v: 1, player });
-  if (!reserved) {
-    const holder = await deps.kv.get(slot);
-    if (holder && isRemoved(holder.value)) return fail(422, 'name-blocked', NAME_REFUSED);
-    if (!holder || ownerOf(holder.value) !== player) return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
+  // Every send, the first or one again after a failure part-way, holds the name to the same checks (review, AM.21).
+  const claim = await claimName(name, player, deps);
+  if (claim instanceof Response) return claim;
+  // The name this player's entries showed before this game, kept from the first send, so a retry can finish a rename (AM.22).
+  const before = run.submitted ? (run.submittedOver ?? null) : (asPlayer((await deps.kv.get(`player/${player}`))?.value)?.name ?? null);
+  const marked: Run = { ...run, submitted: true, submittedBy: player, submittedName: name, submittedOver: before };
+  // Mark the run before counting it, so two sends can't count it twice.
+  if (!(await deps.kv.replace(key, marked, etag))) {
+    // Another send of this game got there first. Give back a name taken just now, unless that send uses it too (AM.23).
+    if (claim === 'created') {
+      const now = await deps.kv.get(key);
+      const winner = now && isRun(now.value) ? now.value.submittedName : undefined;
+      if (!winner || nameKey(winner) !== nameKey(name)) await deps.kv.delete(`name/${nameKey(name)}`);
+    }
+    return fail(409, 'already-submitted', 'This game is already being put on the board.');
   }
-  // Mark the run before counting it, so two taps can't count it twice; the loser gives back a name it just took.
-  if (!(await deps.kv.replace(key, { ...run, submitted: true, submittedBy: player, submittedName: name }, etag))) {
-    if (reserved) await deps.kv.delete(slot);
-    return fail(409, 'already-submitted', 'This game is already on the board.');
-  }
-  return json(200, await countScore(run, player, name, deps));
+  return json(200, await countScore(marked, player, name, deps));
 }
 
 /**
@@ -416,8 +443,9 @@ async function countScore(run: Run, player: string, name: string, deps: Deps): P
   const thisWeek = isoWeek(deps.now());
   const all = (await update(deps.kv, boardKey(run.mode, 'all', week), (cur) => withScore(cur, entry))).value;
   const wk = (await update(deps.kv, boardKey(run.mode, 'week', week), (cur) => withScore(cur, entry))).value;
-  // A new name also shows on this player's entries in the other modes' current boards.
-  if (oldName !== null && oldName !== name) await renameEverywhere(player, name, run.mode, thisWeek, deps);
+  // A new name shows on every entry of this player on the boards shown: all time and this week, in every game.
+  const previous = run.submittedOver ?? oldName;
+  if (previous !== null && previous !== name) await renameEverywhere(player, name, thisWeek, deps);
   // The page shows this week's board; a game that ended last week went on last week's.
   const shownWeek = week === thisWeek ? wk : (await deps.kv.get(boardKey(run.mode, 'week', thisWeek)))?.value;
   return {
@@ -433,15 +461,10 @@ async function countScore(run: Run, player: string, name: string, deps: Deps): P
   };
 }
 
-async function renameEverywhere(player: string, name: string, except: Mode, week: string, deps: Deps): Promise<void> {
+async function renameEverywhere(player: string, name: string, week: string, deps: Deps): Promise<void> {
   for (const mode of MODES) {
-    if (mode === except) continue;
     for (const period of ['all', 'week'] as const) {
-      await update(deps.kv, boardKey(mode, period, week), (cur) => {
-        const board = asBoard(cur);
-        const mine = board.entries.find((e) => e.player === player);
-        return mine && mine.name !== name ? { v: 1 as const, entries: board.entries.map((e) => (e === mine ? { ...e, name } : e)) } : undefined;
-      });
+      await update(deps.kv, boardKey(mode, period, week), (cur) => withName(cur, player, name));
     }
   }
 }
@@ -498,7 +521,7 @@ async function adoptSeen(device: string, account: string, deps: Deps): Promise<v
 }
 
 async function me(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
-  await slowDownOther(deps);
+  await slowDown('other', deps);
   const { player, device } = await whoIs(req, body, deps);
   if (device) await adopt(device, player, deps);
   const record = asPlayer((await deps.kv.get(`player/${player}`))?.value);
@@ -521,7 +544,7 @@ function boardsKept(now: Date): string[] {
  * on /api/me, never here.
  */
 async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
-  await slowDownOther(deps);
+  await slowDown('other', deps);
   const player = await identify(req, body, deps);
   const hit = await deps.kv.get(`player/${player}`);
   const record = asPlayer(hit?.value);
@@ -552,7 +575,7 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
 }
 
 async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
-  await slowDownOther(deps);
+  await slowDown('other', deps);
   const { player, device } = await whoIs(req, body, deps);
   // The game on screen ends here: it would otherwise write the record of sentences shown again (AM.12).
   const openRun = runKey(body.runId);
@@ -580,7 +603,9 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
       seen = true;
     }
   }
-  const out: ForgetResult = { forgotten: removed || !!record || seen };
+  const out: ForgetResult = { forgotten: removed || !!record || seen, onBoard: !!record };
+  // The board the page shows, from the store, not from Netlify's edge copy of GET /api/board (review, AM.7).
+  if (isMode(body.mode)) out.board = ranked((await deps.kv.get(boardKey(body.mode, body.period === 'week' ? 'week' : 'all', isoWeek(deps.now()))))?.value);
   return json(200, out);
 }
 

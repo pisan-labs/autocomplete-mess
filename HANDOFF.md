@@ -81,6 +81,9 @@ Checked on 21 December 2026, at the head of the branch:
   the saved name reused, Forget me, axe with no serious issue in light and
   dark, no sideways scroll at 375 px, the theme switch remembered, and no
   answer in anything the page loads.
+- CI (`.github/workflows/ci.yml`, every push: the gates above and the
+  Playwright tests): first run passed at abf87d4,
+  https://github.com/pisan-labs/autocomplete-mess/actions/runs/50790647663.
 - Lighthouse, mobile, against `vite preview`: performance 100,
   accessibility 100, best practices 100, SEO 100; largest contentful paint
   1.3 s, layout shift 0.
@@ -105,8 +108,6 @@ Checked on 21 December 2026, at the head of the branch:
   input) has not run on Netlify.
 - **`npm run remove-name`** has not run against a live store.
 - **Sign-in** has never talked to the live auth service from this app.
-- **CI** (`.github/workflows/ci.yml`) is added with this handoff; its first run
-  is its first check.
 - **The analytics events** (`start`, `end` with a streak band, `score`) have not
   been seen in the events table.
 

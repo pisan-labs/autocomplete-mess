@@ -98,7 +98,45 @@ Checked on 21 December 2026, at the head of the branch:
   7 applies once sign-in is on (the template's button). 14 (admin panel): see
   question 1.
 
-## 5. Not done, or not checked
+## 5. Where it departs from the new-app guide
+
+The PManager session passed on the owner's yes of 21 December ("1-3 yes"):
+the address, the new-app guide, and this file. The address and this file are
+done. The guide is followed apart from three points, each with its reason:
+
+- **Data in Netlify Blobs, not a Supabase schema `app_autocomplete_mess`.**
+  The guide's data rules (section 5) give every row a signed-in owner
+  (`user_id not null default auth.uid()`) and grant nothing to anonymous
+  visitors. Here most players never sign in: they choose a nickname (owner's
+  answer 4, "a user chooses nickname even when logged in", so players who
+  are not signed in choose one too). Their games and scores would need
+  security-definer functions guarded by a secret, which the guide avoids.
+  Blobs needs no secret and no migration. letmeclaudethat (PLAN.md, section 4)
+  and PasteMD use Blobs for the same reason. What it costs: no platform
+  backups, and a deletion started from another HintWise app does not reach
+  it (question 4). The store sits behind one small interface
+  (`netlify/functions/lib/store.ts`), so a later move changes one file.
+- **No gateway.** The app calls no model, so section 7 does not apply.
+- **Sign-in built but switched off** until the platform's allow-list has the
+  app (question 3). The guide's sign-in is otherwise followed: the template's
+  files, the 6-digit code, Google, "Delete my account".
+
+If PManager or the owner wants the schema instead, say so: the signed-in
+players' records could move to `app_autocomplete_mess`, but the boards and
+anonymous players would stay in Blobs.
+
+## 6. How to run and test it
+
+```bash
+npm ci
+npm run dev       # the game and its API at http://localhost:5173, store in memory
+npm run check     # lint, typecheck, unit tests with coverage, build
+npm run e2e       # Playwright against the production build
+```
+
+Nothing is live yet. DEPLOY.md has the first deploy and the live check.
+
+## 7. Not done, or not checked
 
 - **Not deployed.** No Netlify site, domain, analytics registration or DNS.
 - **Netlify Blobs itself has never been called.** Every test runs the same
@@ -111,7 +149,7 @@ Checked on 21 December 2026, at the head of the branch:
 - **The analytics events** (`start`, `end` with a streak band, `score`) have not
   been seen in the events table.
 
-## 6. Questions
+## 8. Questions
 
 1. **Admin page (standing requirement 14), for PManager.** letmeclaudethat's
    admin check asks the platform's `credits-grant`, which needs the app's row
@@ -140,7 +178,7 @@ Checked on 21 December 2026, at the head of the branch:
    does; there is no LICENSE file. Recommendation: add an MIT LICENSE, as
    ai-for-professors has.
 
-## 7. Suggestions for later
+## 9. Suggestions for later
 
 - More sentences, and perhaps a third deck (no song lyrics or film quotes:
   they are copyrighted).

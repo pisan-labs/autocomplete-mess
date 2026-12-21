@@ -1,10 +1,11 @@
 # Deploying Autocomplete Mess
 
 This app lives in its own repository (option B in claude-built-apps
-`docs/new-app-guide.md`). The session that built it deployed nothing: no
-Netlify site, no variable, no DNS. PManager releases it, after a fresh
-review, on the owner's word (HintWise CHARTER.md, "Working sessions outside
-the roles").
+`docs/new-app-guide.md`). It went live on 21 December 2026: the owner created
+the Netlify site, PManager attached the domain, and the building session
+merged into `main` on the owner's word, which Netlify then built. Later
+releases go through a fresh Reviewer and PManager (HintWise CHARTER.md,
+"Working sessions outside the roles").
 
 ## What the site needs
 
@@ -20,7 +21,7 @@ All of it is in the repository:
   Nothing to set up.
 - **No Supabase schema, no migration, no gateway row.** The app calls no model.
 
-## First deploy, in order
+## First deploy, in order (done on 21 December 2026, apart from steps 2 and 6)
 
 | # | Step | Who |
 |---|---|---|

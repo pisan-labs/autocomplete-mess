@@ -10,3 +10,4 @@
 2026-12-21 [doc] README for players, DEPLOY.md (first deploy, live check, rollback, credits, sign-in), HANDOFF.md for PManager, data/README.md; CI workflow added.
 2026-12-21 [decision] Owner: "1 open pr and merge, reviewer can send fixes later / 2 deploy now / 3 yes / 4 yes"; MIT LICENSE added.
 2026-12-21 [code] netlify.toml ignore command fixed: it would have skipped the first deploy (Netlify sets CACHED_COMMIT_REF to COMMIT_REF without cache).
+2026-12-21 [note] Live at autocomplete-mess.hintwise.org: the owner made the Netlify site, PManager attached the domain, the merges deployed; live check passed 11:43Z to 11:47Z.

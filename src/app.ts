@@ -22,6 +22,17 @@ export interface AppDeps {
   track?: Track;
   /** The HintWise session token when signed in (optional sign-in). */
   session?: () => Promise<string | null>;
+  /** Saves a file for the player (Download my data); a link click by default. */
+  download?: (filename: string, text: string) => void;
+}
+
+function saveFile(doc: Document, filename: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = doc.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 export const MODE_LABEL: Readonly<Record<Mode, string>> = {
@@ -53,6 +64,13 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 export interface AppHandle {
   /** Resolves when the board shown has loaded (tests wait on it). */
   boardReady(): Promise<void>;
+  /**
+   * Optional sign-in (src/signin.ts) calls this. Signed in: the account's
+   * name and best streaks come from the server, which first moves this
+   * device's streaks to the account. Signed out: the device starts afresh,
+   * since its streaks now belong to the account.
+   */
+  signedInChanged(signedIn: boolean): Promise<void>;
 }
 
 export function mountApp(doc: Document, deps: AppDeps): AppHandle {
@@ -92,6 +110,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     boardBody: byId('board-body'),
     boardCaption: byId('board-caption'),
     boardStatus: byId('board-status'),
+    exportData: byId<HTMLButtonElement>('export'),
     forget: byId<HTMLButtonElement>('forget'),
     forgetConfirm: byId('forget-confirm'),
     forgetYes: byId<HTMLButtonElement>('forget-yes'),
@@ -356,6 +375,31 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     void loadBoard();
   }
 
+  async function exportData() {
+    ui.exportData.disabled = true;
+    ui.forgetStatus.className = 'status';
+    ui.forgetStatus.textContent = 'Getting your data…';
+    try {
+      const who = await identity();
+      const me = await deps.api.me(who);
+      const data = {
+        app: 'Autocomplete Mess',
+        address: 'https://autocomplete-mess.hintwise.org/',
+        exportedAt: new Date().toISOString(),
+        player: who.session ? 'your HintWise account' : 'this device',
+        name: me.name,
+        bestStreaks: Object.fromEntries(Object.entries(me.best).map(([m, n]) => [MODE_LABEL[m as Mode], n])),
+      };
+      (deps.download ?? ((f, t) => saveFile(doc, f, t)))('autocomplete-mess-my-data.json', `${JSON.stringify(data, null, 2)}\n`);
+      ui.forgetStatus.textContent = me.name ? 'Downloaded: your name and best streaks.' : 'Downloaded. Nothing is stored for you yet.';
+    } catch (err) {
+      ui.forgetStatus.className = 'status error';
+      ui.forgetStatus.textContent = message(err);
+    } finally {
+      ui.exportData.disabled = false;
+    }
+  }
+
   async function forget() {
     ui.forgetYes.disabled = true;
     ui.forgetStatus.className = 'status';
@@ -422,9 +466,30 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.forget.focus();
   });
   ui.forgetYes.addEventListener('click', () => void forget());
+  ui.exportData.addEventListener('click', () => void exportData());
+
+  async function signedInChanged(signedIn: boolean) {
+    if (!signedIn) {
+      deps.local.forget();
+      void loadBoard();
+      return;
+    }
+    try {
+      const me = await deps.api.me(await identity());
+      if (me.name) deps.local.setName(me.name);
+      else deps.local.clearName();
+      for (const m of MODES) {
+        const best = me.best[m];
+        if (best !== undefined && best > deps.local.best(m)) deps.local.setBest(m, best);
+      }
+    } catch {
+      // Nothing is lost: the next score sends the session, and the server
+      // knows the account then.
+    }
+    void loadBoard();
+  }
 
   void loadBoard();
-  return { boardReady: () => boardLoad };
+  return { boardReady: () => boardLoad, signedInChanged };
 }
 
-export { MODES };

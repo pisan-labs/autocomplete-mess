@@ -284,6 +284,35 @@ describe('signed-in players', () => {
     expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_A, name: 'Ada' })).body.error).toBe('name-taken');
   });
 
+  it('take over this device’s streaks and name when they sign in', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), token: TOKEN_A, name: 'Ada' });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type'), token: TOKEN_A, name: 'Ada' });
+    const me = await h.call('POST', '/api/me', { token: TOKEN_A }, session);
+    expect(me.body).toEqual({ name: 'Ada', best: { 'sayings-type': 2, 'texts-type': 1 } });
+    // The device on its own is now nobody; the account holds the name and the entries.
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A })).body).toEqual({ name: null, best: {} });
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toMatchObject([{ name: 'Ada', best: 2 }]);
+    // Signed in, the name is theirs: a better run updates the same entry.
+    const r = await h.call('POST', '/api/scores', { runId: await finishedRun(h, 3), token: TOKEN_A, name: 'Ada' }, session);
+    expect(r.body).toMatchObject({ best: 3, board: [{ name: 'Ada', best: 3 }] });
+    expect((r.body.board as unknown[]).length).toBe(1);
+  });
+
+  it('keep their own name when a device with another name joins, and free the device’s name', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_B, name: 'Bea' }, session);
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 3), token: TOKEN_A, name: 'Ada' });
+    const me = await h.call('POST', '/api/me', { token: TOKEN_A }, session);
+    expect(me.body).toEqual({ name: 'Bea', best: { 'sayings-type': 3 } });
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toEqual([
+      { rank: 1, name: 'Bea', best: 3, at: '2026-12-21T12:00:00.000Z' },
+    ]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    // Nothing more to adopt the second time.
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, session)).body).toEqual(me.body);
+  });
+
   it('get 401 for an expired session and 503 when sign-in cannot be checked', async () => {
     const h = harness();
     expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer expired-session-token' })).body.error).toBe('signed-out');

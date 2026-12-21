@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { asBoard, BOARD_KEEP, boardKey, isoWeek, rankOf, ranked, withName, withoutPlayer, withScore, type StoredEntry } from '../netlify/functions/lib/board';
+import { asBoard, BOARD_KEEP, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withoutPlayer, withScore, type StoredEntry } from '../netlify/functions/lib/board';
 
 const E = (player: string, best: number, at = '2026-12-21T10:00:00Z', name = player.toUpperCase()): StoredEntry => ({ player, name, best, at });
 
@@ -87,5 +87,23 @@ describe('removing and renaming', () => {
     expect(withName(b, 'a', 'Ada')?.entries[0].name).toBe('Ada');
     expect(withName(b, 'a', 'A')).toBeUndefined();
     expect(withName(b, 'z', 'Zed')).toBeUndefined();
+  });
+});
+
+describe('withMerged (a device joining an account)', () => {
+  it('moves the device entry to the account under the account name', () => {
+    const b = withMerged({ v: 1, entries: [E('dev', 4), E('x', 9)] }, 'dev', 'acc', 'Ada');
+    expect(b?.entries).toEqual([E('x', 9), { player: 'acc', name: 'Ada', best: 4, at: '2026-12-21T10:00:00Z' }]);
+  });
+
+  it('keeps the better of the two when both are on the board; the earlier on a tie', () => {
+    const better = withMerged({ v: 1, entries: [E('dev', 7), E('acc', 3)] }, 'dev', 'acc', 'Ada');
+    expect(better?.entries).toEqual([{ player: 'acc', name: 'Ada', best: 7, at: '2026-12-21T10:00:00Z' }]);
+    const tie = withMerged({ v: 1, entries: [E('dev', 3, '2026-12-02T00:00:00Z'), E('acc', 3, '2026-12-01T00:00:00Z')] }, 'dev', 'acc', 'Ada');
+    expect(tie?.entries).toEqual([{ player: 'acc', name: 'Ada', best: 3, at: '2026-12-01T00:00:00Z' }]);
+  });
+
+  it('changes nothing when the device is not on the board', () => {
+    expect(withMerged({ v: 1, entries: [E('acc', 3)] }, 'dev', 'acc', 'Ada')).toBeUndefined();
   });
 });

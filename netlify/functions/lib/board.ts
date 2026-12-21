@@ -107,3 +107,19 @@ export function rankOf(current: unknown, player: string, show = BOARD_SHOW): num
   const i = sorted(asBoard(current).entries).findIndex((e) => e.player === player);
   return i >= 0 && i < show ? i + 1 : null;
 }
+
+/**
+ * The board with one player's entry moved to another (a device's streaks
+ * joining the account that signed in on it), or undefined when `from` has
+ * no entry. If both have one, the better streak stays (on a tie, the
+ * earlier). The entry takes `name`.
+ */
+export function withMerged(current: unknown, from: string, to: string, name: string): Board | undefined {
+  const board = asBoard(current);
+  const moving = board.entries.find((e) => e.player === from);
+  if (!moving) return undefined;
+  const staying = board.entries.find((e) => e.player === to);
+  const better = staying && byRank(staying, moving) <= 0 ? staying : moving;
+  const others = board.entries.filter((e) => e.player !== from && e.player !== to);
+  return { v: 1, entries: sorted([...others, { ...better, player: to, name }]) };
+}

@@ -12,6 +12,7 @@ export interface LocalState {
   token(): string;
   name(): string | null;
   setName(name: string): void;
+  clearName(): void;
   best(mode: Mode): number;
   setBest(mode: Mode, streak: number): void;
   lastMode(): Mode | null;
@@ -67,6 +68,7 @@ export function localState(storage: Store | null, random: (n: number) => Uint8Ar
     },
     name: () => s.getItem(key('name')),
     setName: (name) => s.setItem(key('name'), name),
+    clearName: () => s.removeItem(key('name')),
     best(mode) {
       const n = Number(s.getItem(key(`best:${mode}`)));
       return Number.isInteger(n) && n > 0 ? n : 0;

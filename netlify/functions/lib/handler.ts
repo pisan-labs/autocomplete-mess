@@ -6,7 +6,9 @@
  *   POST /api/runs/guess      { runId, guess | choice }    judge an answer (game.ts)
  *   POST /api/runs/give-up    { runId }                    end the run, show the answer
  *   POST /api/scores          { runId, name, token? }      put a finished run on its mode's boards
- *   POST /api/me              { token? }                   the player's name and best streaks
+ *   POST /api/me              { token? }                   the player's name and best streaks;
+ *                                                          signed in, it first moves this device's
+ *                                                          streaks to the account (adopt)
  *   POST /api/forget          { token? }                   remove this player everywhere
  *   GET  /api/board?mode=&period=all|week                  a leaderboard, top 20
  *
@@ -35,7 +37,7 @@ import {
 import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
 import { bearerToken, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
-import { asBoard, boardKey, isoWeek, rankOf, ranked, withoutPlayer, withScore, type StoredEntry } from './board';
+import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withoutPlayer, withScore, type StoredEntry } from './board';
 import { applyAnswer, CHOICES, deckOf, giveUp, isRun, newRun, pickNext, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { update, type KV } from './store';
@@ -160,19 +162,34 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   }
 }
 
-/** The player's store id: a hash of their account (signed in) or of their device token. */
-async function identify(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string> {
+interface Who {
+  /** The player's store id: a hash of their account (signed in) or of their device token. */
+  player: string;
+  /** Signed in and the device token sent too: the device's own id, whose streaks the account adopts. */
+  device: string | null;
+}
+
+async function whoIs(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Who> {
   const session = bearerToken(req.headers.get('authorization'));
   if (session) {
     if (!deps.verifyUser) reject(401, 'sign-in-off', 'Sign-in is not available yet. You can play with a nickname.');
     const who = await deps.verifyUser(session);
-    if (who.kind === 'user') return deps.sha256Hex(`user:${who.id}`);
+    if (who.kind === 'user') {
+      return {
+        player: await deps.sha256Hex(`user:${who.id}`),
+        device: isToken(body.token) ? await deps.sha256Hex(`player:${body.token}`) : null,
+      };
+    }
     if (who.kind === 'signed-out') reject(401, 'signed-out', 'Your sign-in has expired. Please sign in again.');
     deps.log?.(`auth unavailable: ${who.why}`);
     reject(503, 'auth-unavailable', 'Your sign-in could not be checked just now. Please try again in a minute.');
   }
   if (!isToken(body.token)) reject(400, 'bad-token', 'Please reload the page and try again.');
-  return deps.sha256Hex(`player:${body.token}`);
+  return { player: await deps.sha256Hex(`player:${body.token}`), device: null };
+}
+
+async function identify(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string> {
+  return (await whoIs(req, body, deps)).player;
 }
 
 async function underHourlyLimit(deps: Deps): Promise<boolean> {
@@ -356,8 +373,48 @@ async function renameEverywhere(player: string, name: string, except: Mode, week
   }
 }
 
+/**
+ * A device's streaks join the account signed in on it: best streaks merge
+ * (the higher of each), the account keeps its name if it has one (else it
+ * takes the device's, reservation and all), every board entry moves over,
+ * and the device's record is deleted. Run on /api/me, which the page calls
+ * when someone signs in.
+ */
+async function adopt(device: string, account: string, deps: Deps): Promise<void> {
+  if (device === account) return;
+  const dev = asPlayer((await deps.kv.get(`player/${device}`))?.value);
+  if (!dev) return;
+  const now = deps.now().toISOString();
+  const merged = await update(deps.kv, `player/${account}`, (cur): PlayerRecord => {
+    const acc = asPlayer(cur);
+    const best = { ...dev.best };
+    for (const m of MODES) {
+      const a = acc?.best[m];
+      if (a !== undefined) best[m] = Math.max(a, best[m] ?? 0);
+    }
+    return { v: 1, name: acc?.name ?? dev.name, best, createdAt: acc?.createdAt ?? dev.createdAt, updatedAt: now };
+  });
+  const name = merged.written ? merged.value.name : null;
+  if (dev.name) {
+    const slot = `name/${nameKey(dev.name)}`;
+    const hit = await deps.kv.get(slot);
+    if (hit && ownerOf(hit.value) === device) {
+      const keeps = name !== null && nameKey(name) === nameKey(dev.name);
+      if (keeps) await deps.kv.replace(slot, { v: 1, player: account }, hit.etag);
+      else await deps.kv.delete(slot);
+    }
+  }
+  if (name !== null) {
+    for (const key of await deps.kv.keys('board/')) {
+      await update(deps.kv, key, (cur) => withMerged(cur, device, account, name));
+    }
+  }
+  await deps.kv.delete(`player/${device}`);
+}
+
 async function me(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
-  const player = await identify(req, body, deps);
+  const { player, device } = await whoIs(req, body, deps);
+  if (device) await adopt(device, player, deps);
   const record = asPlayer((await deps.kv.get(`player/${player}`))?.value);
   const out: MeResult = { name: record ? record.name : null, best: record ? record.best : {} };
   return json(200, out);

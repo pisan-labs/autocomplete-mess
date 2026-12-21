@@ -6,6 +6,9 @@ export default defineConfig({
     // jsdom gives localStorage only to a page with a real origin.
     environmentOptions: { jsdom: { url: 'http://localhost/' } },
     include: ['test/**/*.test.ts'],
+    // No Supabase env in tests, whatever the shell or a local .env holds: the
+    // sign-in modules' defaults would otherwise reach the real service.
+    env: { VITE_SUPABASE_URL: '', VITE_SUPABASE_ANON_KEY: '' },
     coverage: {
       provider: 'v8',
       reporter: ['text'],

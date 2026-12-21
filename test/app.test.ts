@@ -269,6 +269,40 @@ describe('the game page', () => {
     expect(text('board-status')).toBe('No streaks yet. Be the first!');
   });
 
+  it('Download my data saves the name and best streaks as JSON', async () => {
+    const files: [string, string][] = [];
+    const { local } = setup({ download: (f, t) => void files.push([f, t]) });
+    click('export');
+    await vi.waitFor(() => expect(text('forget-status')).toBe('Downloaded. Nothing is stored for you yet.'));
+    expect(JSON.parse(files[0][1])).toMatchObject({ player: 'this device', name: null, bestStreaks: {} });
+
+    local.setName('Ada');
+    await startGame('texts', 'type');
+    await guess(answerOf(text('mess')));
+    await vi.waitFor(() => expect(visible('over')).toBe(true));
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board/));
+    click('export');
+    await vi.waitFor(() => expect(text('forget-status')).toBe('Downloaded: your name and best streaks.'));
+    expect(files[1][0]).toBe('autocomplete-mess-my-data.json');
+    expect(JSON.parse(files[1][1])).toMatchObject({ name: 'Ada', bestStreaks: { 'Texts · Type it': 1 } });
+  });
+
+  it('says so when the data cannot be fetched, and saves with a link by default', async () => {
+    const h = harness();
+    setup({ api: { ...routed(h), me: async () => Promise.reject(new ApiError(503, 'store', 'Storage is down.')) } }, h);
+    click('export');
+    await vi.waitFor(() => expect(text('forget-status')).toBe('Storage is down.'));
+    // The default saver: a temporary link to a blob.
+    setup({}, h);
+    const created = vi.fn(() => 'blob:x');
+    URL.createObjectURL = created;
+    URL.revokeObjectURL = vi.fn();
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    click('export');
+    await vi.waitFor(() => expect(clicked).toHaveBeenCalled());
+    expect(created).toHaveBeenCalled();
+  });
+
   it('keeps the confirmation open when forgetting fails', async () => {
     const h = harness();
     setup({ api: { ...routed(h), forget: async () => Promise.reject(new ApiError(0, 'offline', 'No connection.')) } }, h);
@@ -276,6 +310,43 @@ describe('the game page', () => {
     click('forget-yes');
     await vi.waitFor(() => expect(text('forget-status')).toBe('No connection.'));
     expect(visible('forget-confirm')).toBe(true);
+  });
+
+  it('on sign-in, takes the account’s name and streaks; on sign-out, starts the device afresh', async () => {
+    const h = harness();
+    let session: string | null = null;
+    const { app, local } = setup({ session: async () => session }, h);
+    local.setName('Ada');
+    await startGame('sayings', 'type');
+    await guess(answerOf(text('mess')));
+    await guess(answerOf(text('mess')));
+    click('give-up');
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Ada/));
+
+    session = 'good-session-token';
+    await app.signedInChanged(true);
+    expect(local.name()).toBe('Ada');
+    expect(local.best('sayings-type')).toBe(2);
+    // The account now holds what the device had.
+    expect((await h.call('POST', '/api/me', { token: local.token() })).body).toEqual({ name: null, best: {} });
+
+    session = null;
+    await app.signedInChanged(false);
+    expect(local.name()).toBeNull();
+    expect(local.best('sayings-type')).toBe(0);
+  });
+
+  it('on sign-in with an account that has no name yet, asks for one at the next score', async () => {
+    const h = harness();
+    const { app, local } = setup({ session: async () => 'good-session-token' }, h);
+    local.setName('Stale');
+    await app.signedInChanged(true);
+    expect(local.name()).toBeNull();
+    // A failing check keeps what the device knows.
+    const broken = setup({ session: async () => 'down-session-token' }, h);
+    broken.local.setName('Kept');
+    await broken.app.signedInChanged(true);
+    expect(broken.local.name()).toBe('Kept');
   });
 
   it('sends the HintWise session with the score when signed in', async () => {

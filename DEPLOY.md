@@ -1,0 +1,111 @@
+# Deploying Autocomplete Mess
+
+This app lives in its own repository (option B in claude-built-apps
+`docs/new-app-guide.md`). The session that built it deployed nothing: no
+Netlify site, no variable, no DNS. PManager releases it, after a fresh
+review, on the owner's word (HintWise CHARTER.md, "Working sessions outside
+the roles").
+
+## What the site needs
+
+All of it is in the repository:
+
+- `netlify.toml`: build `npm run build`, publish `dist`, Node 22, functions
+  from `netlify/functions`, the security headers, and the public HintWise
+  sign-in values (used only once sign-in is switched on).
+- **No secrets and no environment variables** to set in Netlify.
+- **Functions:** `api` (every `/api/*` address) and `cleanup` (scheduled
+  daily: old games, hourly counters, weekly boards older than eight weeks).
+- **Netlify Blobs:** one site store, `autocomplete-mess`, made on first use.
+  Nothing to set up.
+- **No Supabase schema, no migration, no gateway row.** The app calls no model.
+
+## First deploy, in order
+
+| # | Step | Who |
+|---|---|---|
+| 1 | Check the slug, the repository name and the address match: `autocomplete-mess`, `pisan-labs/autocomplete-mess`, `autocomplete-mess.hintwise.org` | PManager |
+| 2 | A fresh Reviewer reviews the pull request into `main`; Manager checks the standing requirements | PManager |
+| 3 | Merge into `main` | PManager, on the owner's yes |
+| 4 | Import the repository in Netlify, on the HintWise team, as site `autocomplete-mess`, production branch `main`. Turn **off** deploy previews and branch deploys (every build costs credits). Check the Netlify GitHub App on pisan-labs can see this repository | the owner (linking a repository needs the owner's Netlify login) |
+| 5 | “Attach custom domain” for `autocomplete-mess.hintwise.org` (waits at the owner-approval gate) | PManager |
+| 6 | Supabase admin `analytics-register autocomplete-mess https://autocomplete-mess.hintwise.org` (waits at the gate) | PManager |
+| 7 | The live check below | PManager |
+| 8 | A row in hintwise-workflow `registry/apps.md`, “Apps in their own repositories”, and `autocomplete-mess` in claude-built-apps `scripts/footer-audit.mjs` `OWN_REPO_APPS` | Keeper / PManager |
+
+## Live check
+
+```bash
+curl -s https://autocomplete-mess.hintwise.org/ | grep -c data-site-footer
+```
+prints `1`.
+
+```bash
+curl -s -X POST https://autocomplete-mess.hintwise.org/api/runs -H 'content-type: application/json' -d '{"mode":"sayings-type"}'
+```
+answers 201 with a `runId` and a `puzzle`, and no answer in it.
+
+```bash
+curl -s 'https://autocomplete-mess.hintwise.org/api/board?mode=sayings-type&period=week'
+```
+answers 200 with `entries`.
+
+Then, in a browser on a phone: play a game of each kind to a miss, put a name
+on the board, see it on the board, use Forget me, and see it gone. Check the
+light and dark switch. Run the accessibility-lens scan of the live page in both
+themes.
+
+The local equivalent of all this is `npm run e2e`, which plays the game in
+Chromium against the production build (8 tests, passing on 21 December 2026).
+
+## Rolling back
+
+Netlify, the site, Deploys: open the previous production deploy and choose
+“Publish deploy”. Stored names and boards are not touched by a rollback.
+
+## Netlify credits
+
+- `netlify.toml` has an `ignore` command: a push that changes none of the
+  site's inputs (only CHANGES.md or a README) does not build. It has not been
+  tried on Netlify yet; check the first skipped build's log.
+- Each game makes about two function calls per sentence (one start, one per
+  answer) and one when the name goes on the board. Function calls also use
+  credits; Monitor's reports will show how much.
+
+## Removing a name
+
+Until an admin page exists, the owner removes a name from every board in one
+command, from a clone of this repository:
+
+```bash
+npm ci
+NETLIFY_SITE_ID=<the site's id> NETLIFY_AUTH_TOKEN=<a Netlify personal access token> npm run remove-name -- "The Name"
+```
+
+It frees the name, takes it off every board, and clears it from its holder's
+record so their next score asks for a new one. The logic is tested
+(`test/moderate.test.ts`); the script itself has not been run against a live
+store, because none exists yet. Never paste the token into a chat or a file.
+
+## Turning on sign-in
+
+Sign-in is built and tested, and switched off. To switch it on:
+
+1. In claude-built-apps, add `autocomplete-mess` to `EXTERNAL_APP_LABELS` in
+   `platform/src/signin/validate.ts` (a pull request), then redeploy
+   `sign-in-link` and `delete-account` (each waits for the owner's approval).
+   Without this, email codes and account deletion are refused for this app.
+2. Here, a pull request that sets `SIGN_IN_ENABLED = true` in
+   `src/shared/config.ts`, reviewed and released like any other.
+3. Live check: sign in with an emailed code and with Google; see the name and
+   streaks follow to a second browser; delete the account and see the name
+   gone from the board.
+
+## Keeping the platform copies current
+
+The footer in `index.html`, `public/hw-events.js`, `src/lib/hw-theme.js` and
+the sign-in files in `src/lib/` are copies of claude-built-apps files.
+`test/platform-copies.test.ts` and `test/signin.test.ts` pin them. When the
+owner changes the footer or the theme switch, copy the new files, and the
+footer as `footerHtml('autocomplete-mess')` prints it (docs/new-app-guide.md,
+section 6), then update the pins.

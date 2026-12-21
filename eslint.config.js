@@ -6,7 +6,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['src/**/*.ts', 'test/**/*.ts', 'e2e/**/*.ts', 'netlify/**/*.ts', 'netlify/**/*.mts'],
+    files: ['src/**/*.ts', 'test/**/*.ts', 'e2e/**/*.ts', 'netlify/**/*.ts', 'netlify/**/*.mts', 'scripts/**/*.mts'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',

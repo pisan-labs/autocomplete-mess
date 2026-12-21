@@ -17,5 +17,5 @@
     "types": ["vite/client", "node"],
     "noEmit": true
   },
-  "include": ["src", "test", "e2e", "netlify", "data", "csp.ts", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"]
+  "include": ["src", "test", "e2e", "netlify", "data", "scripts", "csp.ts", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"]
 }

@@ -1,0 +1,358 @@
+import { describe, expect, it } from 'vitest';
+import { MAX_BODY_BYTES, MAX_GUESS_CHARS, STARTS_PER_HOUR } from '../netlify/functions/lib/handler';
+import { MemoryKV, type KV } from '../netlify/functions/lib/store';
+import { answerOf, finishedRun, handle, harness, TEST_PUZZLES, TOKEN_A, TOKEN_B } from './helpers';
+
+describe('routing', () => {
+  it('answers 404 for unknown paths and 405 for the wrong method', async () => {
+    const h = harness();
+    expect((await h.call('GET', '/api/nope')).status).toBe(404);
+    expect((await h.call('GET', '/api/runs')).status).toBe(405);
+    expect((await h.call('POST', '/api/board')).status).toBe(405);
+  });
+
+  it('accepts a trailing slash', async () => {
+    expect((await harness().call('GET', '/api/board/?mode=sayings-type')).status).toBe(200);
+  });
+});
+
+describe('reading bodies', () => {
+  it('reads a body of exactly MAX_BODY_BYTES', async () => {
+    const h = harness();
+    const pad = 'x'.repeat(MAX_BODY_BYTES - JSON.stringify({ mode: 'sayings-type', pad: '' }).length);
+    const body = JSON.stringify({ mode: 'sayings-type', pad });
+    expect(new TextEncoder().encode(body).length).toBe(MAX_BODY_BYTES);
+    expect((await h.call('POST', '/api/runs', body)).status).toBe(201);
+  });
+
+  it('refuses one byte more, by its declared length', async () => {
+    const h = harness();
+    const r = await h.call('POST', '/api/runs', 'x'.repeat(MAX_BODY_BYTES + 1), { 'content-length': String(MAX_BODY_BYTES + 1) });
+    expect(r.status).toBe(413);
+  });
+
+  it('refuses one byte more when no length is declared, without reading on', async () => {
+    const h = harness();
+    let pulled = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulled++;
+        c.enqueue(new Uint8Array(1024).fill(32));
+        if (pulled > 100) c.close();
+      },
+    });
+    const req = new Request('http://localhost/api/runs', { method: 'POST', body: stream, duplex: 'half' } as RequestInit);
+    const res = await handle(req, h.deps);
+    expect(res.status).toBe(413);
+    expect(pulled).toBeLessThan(10);
+  });
+
+  it('refuses a body that is not a JSON object', async () => {
+    const h = harness();
+    expect((await h.call('POST', '/api/runs', '{not json')).status).toBe(400);
+    expect((await h.call('POST', '/api/runs', '[1,2]')).body.error).toBe('bad-json');
+    expect((await h.call('POST', '/api/runs', 'null')).body.error).toBe('bad-json');
+  });
+
+  it('takes an empty body as {}', async () => {
+    expect((await harness().call('POST', '/api/runs')).body.error).toBe('bad-mode');
+  });
+});
+
+describe('starting a run', () => {
+  it('gives the first sentence of the deck asked for, and never its answer', async () => {
+    const h = harness();
+    const r = await h.call('POST', '/api/runs', { mode: 'sayings-type' });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ mode: 'sayings-type', streak: 0, poolSize: 3, puzzle: { id: 's1', words: 11, level: 1 } });
+    expect(JSON.stringify(r.body)).not.toContain('worth two');
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    const t = await h.call('POST', '/api/runs', { mode: 'texts-pick' });
+    expect(t.body).toMatchObject({ poolSize: 1, puzzle: { id: 't1' } });
+    expect((t.body.puzzle as { choices: string[] }).choices).toHaveLength(4);
+  });
+
+  it('refuses an unknown mode', async () => {
+    expect((await harness().call('POST', '/api/runs', { mode: 'sayings-drag' })).status).toBe(400);
+  });
+
+  it('answers 503 when a deck is empty', async () => {
+    const h = harness({ puzzles: TEST_PUZZLES.filter((p) => p.deck === 'sayings') });
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).body.error).toBe('no-puzzles');
+  });
+
+  it(`allows ${STARTS_PER_HOUR} new runs an hour from one address, then asks for a break`, async () => {
+    const h = harness({ clientIp: '203.0.113.9' });
+    for (let i = 0; i < STARTS_PER_HOUR; i++) expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).status).toBe(201);
+    const r = await h.call('POST', '/api/runs', { mode: 'texts-type' });
+    expect(r.status).toBe(429);
+    expect(r.body.error).toBe('slow-down');
+    // Another address, and the next hour, are not affected.
+    h.deps.clientIp = '203.0.113.10';
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).status).toBe(201);
+    h.deps.clientIp = '203.0.113.9';
+    h.clock.now = new Date('2026-12-21T13:00:00Z');
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).status).toBe(201);
+    // Only a hash prefix of the address is stored.
+    expect((await h.kv.keys('rate/')).join()).not.toContain('203.0.113');
+  });
+
+  it('answers 503 when the store cannot create the run', async () => {
+    const h = harness();
+    h.deps.kv = { ...h.kv, create: async () => false, get: (k) => h.kv.get(k), replace: (k, v, e) => h.kv.replace(k, v, e), delete: (k) => h.kv.delete(k), keys: (p) => h.kv.keys(p) };
+    expect((await h.call('POST', '/api/runs', { mode: 'sayings-type' })).status).toBe(503);
+  });
+});
+
+describe('answering', () => {
+  async function started(mode = 'sayings-type') {
+    const h = harness();
+    const r = await h.call('POST', '/api/runs', { mode });
+    return { h, runId: r.body.runId as string, puzzle: r.body.puzzle as { mess: string; choices?: string[] } };
+  }
+
+  it('Type it: right, close, right again, then wrong', async () => {
+    const { h, runId, puzzle } = await started();
+    const r1 = await h.call('POST', '/api/runs/guess', { runId, guess: answerOf(puzzle.mess) });
+    expect(r1.body).toMatchObject({ result: 'correct', streak: 1 });
+    const next = r1.body.next as { mess: string };
+    const r2 = await h.call('POST', '/api/runs/guess', { runId, guess: `${answerOf(next.mess)}x` });
+    expect(r2.body).toEqual({ result: 'close', streak: 1 });
+    const r3 = await h.call('POST', '/api/runs/guess', { runId, guess: answerOf(next.mess) });
+    expect(r3.body).toMatchObject({ result: 'correct', streak: 2 });
+    const r4 = await h.call('POST', '/api/runs/guess', { runId, guess: 'no idea' });
+    expect(r4.body).toMatchObject({ result: 'wrong', streak: 2 });
+    expect((await h.call('POST', '/api/runs/guess', { runId, guess: 'again' })).body.error).toBe('run-over');
+  });
+
+  it('solving the whole deck ends a perfect run', async () => {
+    const { h, runId, puzzle } = await started('texts-type');
+    const r = await h.call('POST', '/api/runs/guess', { runId, guess: answerOf(puzzle.mess) });
+    expect(r.body).toMatchObject({ result: 'correct', streak: 1, next: null });
+    expect((await h.call('POST', '/api/runs/give-up', { runId })).body.error).toBe('run-over');
+  });
+
+  it('Pick it: takes the index of a choice, and only an index', async () => {
+    const { h, runId, puzzle } = await started('sayings-pick');
+    expect((await h.call('POST', '/api/runs/guess', { runId, guess: answerOf(puzzle.mess) })).body.error).toBe('bad-choice');
+    for (const choice of [-1, 4, 1.5, '0']) expect((await h.call('POST', '/api/runs/guess', { runId, choice })).body.error).toBe('bad-choice');
+    const right = puzzle.choices!.indexOf(answerOf(puzzle.mess));
+    expect((await h.call('POST', '/api/runs/guess', { runId, choice: right })).body).toMatchObject({ result: 'correct', streak: 1 });
+  });
+
+  it('refuses an empty or overlong guess, and counts characters, not bytes', async () => {
+    const { h, runId } = await started();
+    expect((await h.call('POST', '/api/runs/guess', { runId, guess: '  ' })).body.error).toBe('bad-guess');
+    expect((await h.call('POST', '/api/runs/guess', { runId })).body.error).toBe('bad-guess');
+    expect((await h.call('POST', '/api/runs/guess', { runId, guess: 'x'.repeat(MAX_GUESS_CHARS + 1) })).body.error).toBe('bad-guess');
+    // 300 two-byte letters fit the character limit (and the byte cap).
+    expect((await h.call('POST', '/api/runs/guess', { runId, guess: 'é'.repeat(MAX_GUESS_CHARS) })).body.result).toBe('wrong');
+  });
+
+  it('says a game has expired when the run is unknown or the id is malformed', async () => {
+    const h = harness();
+    expect((await h.call('POST', '/api/runs/guess', { runId: '20261221-AAAAAAAAAAAAAAAAAAAAAA', guess: 'x' })).status).toBe(404);
+    expect((await h.call('POST', '/api/runs/guess', { runId: 'nope', guess: 'x' })).body.error).toBe('bad-run');
+  });
+
+  it('refuses the second of two answers sent at once', async () => {
+    const { h, runId, puzzle } = await started();
+    // Both read the run before either writes.
+    const kv = h.kv;
+    let gate: () => void = () => {};
+    const both = new Promise<void>((resolve) => (gate = resolve));
+    let reads = 0;
+    h.deps.kv = {
+      ...kv,
+      get: async (k) => {
+        const v = await kv.get(k);
+        if (k.startsWith('run/') && ++reads === 2) gate();
+        if (k.startsWith('run/')) await both;
+        return v;
+      },
+      create: (k, v) => kv.create(k, v),
+      replace: (k, v, e) => kv.replace(k, v, e),
+      delete: (k) => kv.delete(k),
+      keys: (p) => kv.keys(p),
+    } satisfies KV;
+    const [a, b] = await Promise.all([
+      h.call('POST', '/api/runs/guess', { runId, guess: answerOf(puzzle.mess) }),
+      h.call('POST', '/api/runs/guess', { runId, guess: answerOf(puzzle.mess) }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect([a.body.error, b.body.error]).toContain('busy');
+    expect((await kv.get(`run/20261221/${runId.slice(9)}`))?.value).toMatchObject({ streak: 1 });
+  });
+
+  it('tells the player when their sentence was retired by a new deploy', async () => {
+    const { h, runId } = await started();
+    h.deps.puzzles = TEST_PUZZLES.filter((p) => p.id !== 's1');
+    expect((await h.call('POST', '/api/runs/guess', { runId, guess: 'x' })).body.error).toBe('puzzle-retired');
+  });
+
+  it('answers 503 in plain words when the store fails, and logs why', async () => {
+    const logs: string[] = [];
+    const broken = new MemoryKV();
+    broken.get = async () => {
+      throw new Error('blobs down');
+    };
+    const h = harness({ kv: broken, log: (m) => logs.push(m) });
+    const r = await h.call('POST', '/api/runs/give-up', { runId: '20261221-AAAAAAAAAAAAAAAAAAAAAA' });
+    expect(r.status).toBe(503);
+    expect(r.body.message).toMatch(/try again/);
+    expect(logs).toEqual(['api give-up: Error: blobs down']);
+  });
+});
+
+describe('scores', () => {
+  it('puts a finished run on its mode’s boards and the player’s record', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 2);
+    const r = await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: '  Ada   L ' });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ mode: 'sayings-type', name: 'Ada L', streak: 2, best: 2, rank: 1, weekRank: 1, week: '2026-W52' });
+    expect(r.body.board).toEqual([{ rank: 1, name: 'Ada L', best: 2, at: '2026-12-21T12:00:00.000Z' }]);
+    const all = await h.call('GET', '/api/board?mode=sayings-type&period=all');
+    expect(all.body.entries).toEqual(r.body.board);
+    expect(all.headers.get('cache-control')).toBe('public, max-age=10');
+    expect((await h.call('GET', '/api/board?mode=texts-type')).body.entries).toEqual([]);
+    expect(await h.call('POST', '/api/me', { token: TOKEN_A })).toMatchObject({ body: { name: 'Ada L', best: { 'sayings-type': 2 } } });
+  });
+
+  it('counts a run once, even when sent twice', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 1);
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' })).status).toBe(200);
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' })).body.error).toBe('already-submitted');
+  });
+
+  it('refuses a run still playing, a streak of 0, and bad tokens', async () => {
+    const h = harness();
+    const playing = (await h.call('POST', '/api/runs', { mode: 'sayings-type' })).body.runId;
+    expect((await h.call('POST', '/api/scores', { runId: playing, token: TOKEN_A, name: 'Ada' })).body.error).toBe('run-not-over');
+    const zero = await finishedRun(h, 0);
+    expect((await h.call('POST', '/api/scores', { runId: zero, token: TOKEN_A, name: 'Ada' })).body.error).toBe('no-score');
+    expect((await h.call('POST', '/api/scores', { runId: zero, token: 'short', name: 'Ada' })).body.error).toBe('bad-token');
+  });
+
+  it('checks the name: rules, the word filter, and who holds it', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 1);
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A })).body.error).toBe('bad-name');
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'A' })).status).toBe(422);
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'sh1thead' })).body.error).toBe('name-blocked');
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' })).status).toBe(200);
+    const other = await finishedRun(h, 1);
+    expect((await h.call('POST', '/api/scores', { runId: other, token: TOKEN_B, name: 'ada' })).body.error).toBe('name-taken');
+    // The refused run can still go on the board under another name.
+    expect((await h.call('POST', '/api/scores', { runId: other, token: TOKEN_B, name: 'Bea' })).status).toBe(200);
+  });
+
+  it('a new name frees the old one and follows the player to every board', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type'), token: TOKEN_A, name: 'Ada' });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), token: TOKEN_A, name: 'Ada' });
+    const r = await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_A, name: 'Countess' });
+    // A shorter streak keeps the best, under the new name.
+    expect(r.body).toMatchObject({ name: 'Countess', streak: 1, best: 2, board: [{ name: 'Countess', best: 2 }] });
+    expect((await h.call('GET', '/api/board?mode=texts-type')).body.entries).toMatchObject([{ name: 'Countess', best: 1 }]);
+    // Ada is free again.
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_B, name: 'Ada' })).status).toBe(200);
+  });
+
+  it('keeps all-time and weekly boards apart', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), token: TOKEN_A, name: 'Ada' });
+    h.clock.now = new Date('2026-12-28T09:00:00Z');
+    const r = await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_B, name: 'Bea' });
+    expect(r.body).toMatchObject({ rank: 2, weekRank: 1, week: '2026-W53' });
+    expect((await h.call('GET', '/api/board?mode=sayings-type&period=week')).body).toMatchObject({ week: '2026-W53', entries: [{ name: 'Bea' }] });
+  });
+});
+
+describe('signed-in players', () => {
+  const session = { authorization: 'Bearer good-session-token' };
+
+  it('are their account, not their device', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), token: TOKEN_A, name: 'Ada' }, session);
+    // Another device, same account: same player.
+    expect((await h.call('POST', '/api/me', { token: TOKEN_B }, session)).body).toEqual({ name: 'Ada', best: { 'sayings-type': 2 } });
+    // The first device without the session is someone else.
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A })).body).toEqual({ name: null, best: {} });
+    // And the account keeps its name against a device player.
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_A, name: 'Ada' })).body.error).toBe('name-taken');
+  });
+
+  it('take over this device’s streaks and name when they sign in', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), token: TOKEN_A, name: 'Ada' });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type'), token: TOKEN_A, name: 'Ada' });
+    const me = await h.call('POST', '/api/me', { token: TOKEN_A }, session);
+    expect(me.body).toEqual({ name: 'Ada', best: { 'sayings-type': 2, 'texts-type': 1 } });
+    // The device on its own is now nobody; the account holds the name and the entries.
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A })).body).toEqual({ name: null, best: {} });
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toMatchObject([{ name: 'Ada', best: 2 }]);
+    // Signed in, the name is theirs: a better run updates the same entry.
+    const r = await h.call('POST', '/api/scores', { runId: await finishedRun(h, 3), token: TOKEN_A, name: 'Ada' }, session);
+    expect(r.body).toMatchObject({ best: 3, board: [{ name: 'Ada', best: 3 }] });
+    expect((r.body.board as unknown[]).length).toBe(1);
+  });
+
+  it('keep their own name when a device with another name joins, and free the device’s name', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_B, name: 'Bea' }, session);
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 3), token: TOKEN_A, name: 'Ada' });
+    const me = await h.call('POST', '/api/me', { token: TOKEN_A }, session);
+    expect(me.body).toEqual({ name: 'Bea', best: { 'sayings-type': 3 } });
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toEqual([
+      { rank: 1, name: 'Bea', best: 3, at: '2026-12-21T12:00:00.000Z' },
+    ]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    // Nothing more to adopt the second time.
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, session)).body).toEqual(me.body);
+  });
+
+  it('get 401 for an expired session and 503 when sign-in cannot be checked', async () => {
+    const h = harness();
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer expired-session-token' })).body.error).toBe('signed-out');
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer down-session-token' })).status).toBe(503);
+  });
+
+  it('get 401 while sign-in is switched off', async () => {
+    const h = harness({ verifyUser: undefined });
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, session)).body.error).toBe('sign-in-off');
+  });
+});
+
+describe('forget me', () => {
+  it('removes the player from every board, frees the name, and deletes the record', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_A, name: 'Ada' });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-pick'), token: TOKEN_A, name: 'Ada' });
+    h.clock.now = new Date('2027-01-05T09:00:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), token: TOKEN_A, name: 'Ada' });
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_B, name: 'Bea' });
+
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: true });
+    for (const key of await h.kv.keys('board/')) {
+      expect(JSON.stringify((await h.kv.get(key))?.value), key).not.toContain('"Ada"');
+    }
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toMatchObject([{ name: 'Bea' }]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A })).body).toEqual({ name: null, best: {} });
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: false });
+  });
+
+  it('needs a token', async () => {
+    expect((await harness().call('POST', '/api/forget', {})).body.error).toBe('bad-token');
+  });
+});
+
+describe('boards', () => {
+  it('needs a mode, and defaults to all time', async () => {
+    const h = harness();
+    expect((await h.call('GET', '/api/board')).body.error).toBe('bad-mode');
+    expect((await h.call('GET', '/api/board?mode=texts-type&period=year')).body).toEqual({ mode: 'texts-type', period: 'all', entries: [] });
+  });
+});

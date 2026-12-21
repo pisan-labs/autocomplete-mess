@@ -1,1 +1,76 @@
-# autocomplete-mess
+# Autocomplete Mess
+
+**https://autocomplete-mess.hintwise.org** (not live yet: see DEPLOY.md)
+
+Autocorrect got to the message first. Each round shows a sentence in which
+most of the words were swapped for wrong ones, like
+“A bard on the band if worry tow in the brush”. Work out what it really said.
+One wrong answer ends your streak, and the longest streaks go on the
+leaderboard.
+
+A free word game for anyone with a minute to spare: on a phone in a queue, or
+as a warm-up at the start of a class or a meeting.
+
+## How to play
+
+1. Choose the sentences: **Sayings** (proverbs and idioms) or **Texts**
+   (everyday messages).
+2. Choose how to answer: **Type it** (write the real sentence) or **Pick it**
+   (choose the right one of four).
+3. Keep going until you miss one. The sentences get harder as your streak
+   grows.
+
+When typing, capital letters, punctuation and apostrophes don’t matter,
+British and American spellings both count, and numbers can be digits or words.
+A near miss (a typo or two) gets one more try at that sentence.
+
+Each of the four games has its own leaderboard, for all time and for this week
+(weeks start on Monday, UTC).
+
+## What is stored, and how to delete it
+
+- **Your leaderboard name and your best streak in each game.** Only the name
+  is shown.
+- **Which entry is yours:** a random code your browser keeps. If you sign in
+  with your HintWise account (once sign-in is switched on), the account is
+  used instead, so your name and streaks follow you to any device. The board
+  never shows your email.
+- **Games in progress:** which sentences you have seen and your streak, kept on
+  the server so that answers never reach your browser early. Unfinished games
+  are deleted after two days. What you type as guesses is not kept.
+- **To limit abuse,** a scrambled form of your internet address is kept for an
+  hour to count how many games it starts.
+- Everything is kept in Netlify Blobs, the storage of the site’s host.
+- Visits are counted without cookies by HintWise’s own analytics.
+
+**Download my data** saves your name and best streaks. **Forget me** removes
+your name and streaks from every board at once. Signed in, **Delete my
+account** also removes them before deleting your HintWise account.
+
+## One honest limitation
+
+The board is for fun, not proof. Answers are shown when a game ends, so
+someone who plays a lot will start to remember them, and a determined cheat
+could collect them all. Names are checked against a word filter and the site’s
+owner removes anything it misses, but a name is not verified unless its holder
+signs in.
+
+## For developers
+
+Vite and TypeScript, with one Netlify Function (`/api/*`) on Netlify Blobs.
+
+```bash
+npm ci
+npm run dev        # the game and its API on http://localhost:5173, store in memory
+npm run check      # lint, typecheck, unit tests with coverage (85% or more), build
+npm run e2e        # Playwright against the production build
+```
+
+- `data/`: the sentences (data/README.md says how to add one).
+- `netlify/functions/lib/`: the game rules, matching, boards and store, as pure
+  functions; `handler.ts` is the API.
+- `src/`: the page. It never imports the sentences.
+- DEPLOY.md: the first deploy, the live check, removing a name, turning on
+  sign-in. HANDOFF.md: where the project stands.
+
+Built for [HintWise](https://hintwise.org). MIT licence (LICENSE).

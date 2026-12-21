@@ -1,0 +1,113 @@
+/**
+ * What the browser and the function say to each other (netlify/functions/lib/handler.ts).
+ * A puzzle's answer reaches the browser only after the guess that ends it.
+ *
+ * Four modes (owner, 21 December 2026): two decks (sayings, text messages)
+ * times two ways to answer (type it, pick it from four). Each mode has its
+ * own leaderboards, all time and this week.
+ */
+
+export type Deck = 'sayings' | 'texts';
+export type Style = 'type' | 'pick';
+export type Mode = `${Deck}-${Style}`;
+export const DECKS: readonly Deck[] = ['sayings', 'texts'];
+export const STYLES: readonly Style[] = ['type', 'pick'];
+export const MODES: readonly Mode[] = ['sayings-type', 'sayings-pick', 'texts-type', 'texts-pick'];
+
+export function isMode(x: unknown): x is Mode {
+  return typeof x === 'string' && (MODES as readonly string[]).includes(x);
+}
+
+export function modeOf(deck: Deck, style: Style): Mode {
+  return `${deck}-${style}`;
+}
+
+export function splitMode(mode: Mode): { deck: Deck; style: Style } {
+  const [deck, style] = mode.split('-') as [Deck, Style];
+  return { deck, style };
+}
+
+export type Level = 1 | 2 | 3;
+
+export interface PuzzleView {
+  id: string;
+  /** The sentence, as autocorrect mangled it. */
+  mess: string;
+  words: number;
+  level: Level;
+  /** Pick it only: four sentences, one of them right. */
+  choices?: string[];
+}
+
+export interface StartResponse {
+  runId: string;
+  mode: Mode;
+  streak: 0;
+  puzzle: PuzzleView;
+  /** How many sentences the deck has: a run that solves them all ends as a perfect run. */
+  poolSize: number;
+}
+
+export type GuessResponse =
+  /** `next` is null when every sentence has been solved: the run is over, perfect. */
+  | { result: 'correct'; streak: number; answer: string; next: PuzzleView | null }
+  /** Type it only: a slip away, one more try at this sentence. */
+  | { result: 'close'; streak: number }
+  /** The run is over; `streak` is final. */
+  | { result: 'wrong'; streak: number; answer: string; mess: string };
+
+export type Period = 'all' | 'week';
+
+export interface BoardEntry {
+  rank: number;
+  name: string;
+  best: number;
+  /** When the streak was set (UTC, ISO 8601). */
+  at: string;
+}
+
+export interface BoardResponse {
+  mode: Mode;
+  period: Period;
+  /** The ISO week shown, e.g. "2026-W52", for the weekly board. */
+  week?: string;
+  entries: BoardEntry[];
+}
+
+/** After a score or a "forget me": both boards of a mode as they now stand. */
+export interface BoardsAfter {
+  mode: Mode;
+  week: string;
+  board: BoardEntry[];
+  weekBoard: BoardEntry[];
+}
+
+export interface ScoreResult extends BoardsAfter {
+  name: string;
+  /** This run's streak. */
+  streak: number;
+  /** The player's best ever in this mode. */
+  best: number;
+  /** Place on each board after this run, or null when not in the top shown. */
+  rank: number | null;
+  weekRank: number | null;
+}
+
+export interface ForgetResult {
+  forgotten: boolean;
+}
+
+/** The player's name and best streak in each mode they have played. */
+export interface MeResult {
+  name: string | null;
+  best: Partial<Record<Mode, number>>;
+}
+
+export interface ApiError {
+  error: string;
+  message: string;
+}
+
+export function deckOfMode(mode: Mode): Deck {
+  return splitMode(mode).deck;
+}

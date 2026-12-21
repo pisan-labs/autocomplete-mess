@@ -1,0 +1,11 @@
+# Changes
+
+2026-12-21 [plan] Owner asked for a new HintWise app built independently and ready for Netlify: autocorrect-mangled sentences, streak score, leaderboard.
+2026-12-21 [decision] Owner's answers: two answer styles and two decks, each with separate boards; best streak all time and this week; nickname always, sign-in optional; no timer; admin via Blobs command for now.
+2026-12-21 [code] Vertical slice: Vite + TypeScript page, one Netlify function on Blobs, server-held runs, four modes, boards, forget me; unit and Playwright tests.
+2026-12-21 [code] Content: 120 sayings and 102 texts in data/, each checked by test/data.test.ts.
+2026-12-21 [code] Optional HintWise sign-in from the platform template, switched off in src/shared/config.ts; signing in moves this device's streaks and name to the account.
+2026-12-21 [code] Delete my account clears the game's Blobs data first; Download my data exports the name and best streaks (standing requirement 2).
+2026-12-21 [code] npm run remove-name: the owner removes a name from every board in one command (owner's answer 6); logic tested on the in-memory store.
+2026-12-21 [doc] README for players, DEPLOY.md (first deploy, live check, rollback, credits, sign-in), HANDOFF.md for PManager, data/README.md; CI workflow added.
+2026-12-21 [decision] Owner: "1 open pr and merge, reviewer can send fixes later / 2 deploy now / 3 yes / 4 yes"; MIT LICENSE added.

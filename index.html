@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <script>(function(){var t;try{t=localStorage.getItem('hw-theme')}catch{}if(t!=='light'&&t!=='dark')t=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';document.documentElement.setAttribute('data-theme',t)})();</script>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Autocomplete Mess: fix what autocorrect ruined</title>
+    <meta name="description" content="Autocorrect mangled the message. Work out what it really said, one sentence at a time, and keep your streak alive. Sayings or texts; type it or pick it." />
+    <link rel="canonical" href="https://autocomplete-mess.hintwise.org/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Autocomplete Mess" />
+    <meta property="og:title" content="Autocomplete Mess" />
+    <meta property="og:description" content="Autocorrect got here first. Can you work out what the message really said?" />
+    <meta property="og:url" content="https://autocomplete-mess.hintwise.org/" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="theme-color" content="#4338ca" />
+    <script defer src="/hw-events.js" data-app="autocomplete-mess"></script>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%201000%201000'%3E%3Crect%20width='1000'%20height='1000'%20rx='250'%20fill='%23312E81'/%3E%3Cg%20transform='translate%280%201000%29%20scale%281%20-1%29'%3E%3Cpath%20fill='%23FFFFFF'%20d='M557%20253V442Q557%20467%20541%20483Q525%20499%20501%20499Q484%20499%20471%20492Q458%20485%20450%20472Q443%20459%20443%20442L403%20461Q403%20500%20419%20529Q435%20558%20465%20574Q494%20590%20532%20590Q571%20590%20600%20574Q629%20558%20645%20530Q661%20502%20661%20465V253ZM339%20253V747H443V253Z'/%3E%3Cpath%20fill='%23FF7A45'%20d='M750%20893%20L781%20781%20L893%20750%20L781%20719%20L750%20607%20L719%20719%20L607%20750%20L719%20781Z'/%3E%3C/g%3E%3C/svg%3E%0A" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div id="app">
+      <header class="site-header">
+        <a class="brand" href="/"><span class="brand-word">Autocomplete</span> <span class="brand-mess">Mess</span></a>
+        <div class="header-tools">
+          <hw-theme-toggle></hw-theme-toggle>
+          <div id="signin" class="signin-slot"></div>
+        </div>
+      </header>
+
+      <main id="main">
+        <section id="setup" class="panel" aria-labelledby="setup-title">
+          <h1 id="setup-title">Autocorrect got here first.</h1>
+          <p class="lede">Each sentence below had most of its words swapped by autocorrect. Work out what it really said. One wrong answer ends your streak.</p>
+          <form id="setup-form" class="setup-form">
+            <fieldset>
+              <legend>Sentences</legend>
+              <label class="choice-pill"><input type="radio" name="deck" value="sayings" checked /> <span>Sayings <small>proverbs and idioms</small></span></label>
+              <label class="choice-pill"><input type="radio" name="deck" value="texts" /> <span>Texts <small>everyday messages</small></span></label>
+            </fieldset>
+            <fieldset>
+              <legend>Answer by</legend>
+              <label class="choice-pill"><input type="radio" name="style" value="type" checked /> <span>Type it <small>write the real sentence</small></span></label>
+              <label class="choice-pill"><input type="radio" name="style" value="pick" /> <span>Pick it <small>choose from four</small></span></label>
+            </fieldset>
+            <button id="start" class="primary" type="submit">Start</button>
+            <p id="setup-error" class="error" role="alert" hidden></p>
+          </form>
+          <details class="rules">
+            <summary>How answers are judged</summary>
+            <ul>
+              <li>Capital letters, punctuation and apostrophes don’t matter: “dont” counts as “Don’t”.</li>
+              <li>British and American spellings both count.</li>
+              <li>In Type it, a near miss (a typo or two) gets one more try at that sentence.</li>
+              <li>Each game has its own leaderboard. Sentences get harder as your streak grows.</li>
+            </ul>
+          </details>
+          <noscript><p class="error">The game needs JavaScript to run.</p></noscript>
+        </section>
+
+        <section id="play" class="panel" aria-labelledby="play-title" hidden>
+          <div class="play-bar">
+            <h2 id="play-title" class="play-mode"></h2>
+            <p class="streak">Streak <strong id="streak">0</strong></p>
+          </div>
+          <div class="bubble-wrap">
+            <p class="bubble-label">Autocorrect sent:</p>
+            <p id="mess" class="bubble" lang="en"></p>
+            <p id="words" class="words"></p>
+          </div>
+          <form id="type-form" class="type-form" hidden>
+            <label for="guess">What did it really say?</label>
+            <input id="guess" name="guess" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" maxlength="300" />
+            <button class="primary" type="submit">Check</button>
+          </form>
+          <div id="choices" class="choices" role="group" aria-label="Which sentence was meant?" hidden></div>
+          <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
+          <button id="give-up" class="quiet" type="button">Give up (ends the streak)</button>
+        </section>
+
+        <section id="over" class="panel" aria-labelledby="over-title" hidden>
+          <h2 id="over-title" tabindex="-1">Streak over</h2>
+          <div class="reveal">
+            <p class="bubble-label">Autocorrect sent:</p>
+            <p id="over-mess" class="bubble bubble-small"></p>
+            <p class="bubble-label">It meant:</p>
+            <p id="over-answer" class="answer"></p>
+          </div>
+          <p id="over-streak" class="final"></p>
+          <form id="name-form" class="name-form" hidden>
+            <label for="name">Your name for the leaderboard</label>
+            <div class="row">
+              <input id="name" name="name" type="text" autocomplete="nickname" maxlength="20" />
+              <button class="primary" type="submit">Add me</button>
+            </div>
+            <p class="hint">2 to 20 letters or numbers. Only this name is shown.</p>
+          </form>
+          <p id="name-status" class="status" role="status" aria-live="polite"></p>
+          <div class="actions">
+            <button id="again" class="primary" type="button">Play again</button>
+            <button id="change" class="secondary" type="button">Change game</button>
+          </div>
+        </section>
+
+        <section id="boards" class="panel" aria-labelledby="boards-title">
+          <h2 id="boards-title">Leaderboard</h2>
+          <div class="board-controls">
+            <label for="board-mode">Game</label>
+            <select id="board-mode">
+              <option value="sayings-type">Sayings · Type it</option>
+              <option value="sayings-pick">Sayings · Pick it</option>
+              <option value="texts-type">Texts · Type it</option>
+              <option value="texts-pick">Texts · Pick it</option>
+            </select>
+            <div class="tabs" role="group" aria-label="Period">
+              <button id="period-all" type="button" aria-pressed="true">All time</button>
+              <button id="period-week" type="button" aria-pressed="false">This week</button>
+            </div>
+          </div>
+          <table id="board-table" class="board">
+            <caption id="board-caption" class="visually-hidden">Best streaks</caption>
+            <thead><tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Streak</th></tr></thead>
+            <tbody id="board-body"></tbody>
+          </table>
+          <p id="board-status" class="status" role="status" aria-live="polite">Loading the leaderboard…</p>
+        </section>
+
+        <section id="privacy" class="panel small" aria-labelledby="privacy-title">
+          <h2 id="privacy-title">What is stored</h2>
+          <p>Your leaderboard name and your best streak in each game. So the board knows which entry is yours, your browser keeps a random code; if you sign in, your HintWise account is used instead, and only the name you choose is ever shown. What you type as guesses is not kept. Unfinished games are deleted after two days. Visits are counted without cookies.</p>
+          <p class="data-actions"><button id="export" class="secondary" type="button">Download my data</button> <button id="forget" class="secondary" type="button">Forget me</button></p>
+          <p class="hint">“Forget me” removes your name and streaks from every board.</p>
+          <div id="forget-confirm" class="confirm" hidden>
+            <p>Remove your name and every streak from all the boards? This can’t be undone.</p>
+            <button id="forget-yes" class="danger" type="button">Yes, forget me</button>
+            <button id="forget-no" class="secondary" type="button">Keep them</button>
+          </div>
+          <p id="forget-status" class="status" role="status" aria-live="polite"></p>
+        </section>
+      </main>
+    </div>
+    <site-footer data-site-footer><template shadowrootmode="open"><style>:host { display: block; box-sizing: border-box; width: 100%; grid-column: 1 / -1; align-self: stretch; clear: both; } aside { box-sizing: border-box; max-width: 46rem; margin: 2.5rem auto 0; padding: 1rem 16px 1.5rem; border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); font: 13px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; text-align: center; overflow-wrap: anywhere; } p { margin: 0; } .mark { display: block; margin: 0 auto 0.6rem; } .nb { white-space: nowrap; } p + p { margin-top: 0.4em; } a { color: inherit; text-decoration: underline; text-underline-offset: 2px; } a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; } @media print { :host { display: none; } }</style><aside aria-label="About the builder"><svg class="mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="28" height="28" aria-hidden="true" focusable="false"><rect width="1000" height="1000" rx="250" fill="#312E81"/><g transform="translate(0 1000) scale(1 -1)"><path fill="#FFFFFF" d="M557.1 253.2V441.5Q557.1 467.4 541.1 483.3Q525.2 499.3 500.7 499.3Q483.7 499.3 470.8 492.2Q457.8 485 450.4 471.8Q442.9 458.5 442.9 441.5L402.8 461.2Q402.8 500 419.1 529.2Q435.4 558.5 464.6 574.5Q493.9 590.4 532 590.4Q570.7 590.4 600 574.5Q629.2 558.5 645.2 530.3Q661.2 502 661.2 464.6V253.2ZM338.8 253.2V746.8H442.9V253.2Z"/><path fill="#FF7A45" d="M750 892.9 L781.4 781.4 L892.9 750 L781.4 718.6 L750 607.1 L718.6 718.6 L607.1 750 L718.6 781.4Z"/></g></svg><p>HintWise builds tools like this for small businesses, startups and educators.<br>Built with Claude, guided by experts.<br>Want something like this for your own work? <span class="nb">Email <a href="mailto:builder@hintwise.org?subject=Project%20idea%20(via%20autocomplete-mess)">builder@hintwise.org</a>.</span><br>Paid projects welcome, <span class="nb">interesting ones may be done for free&nbsp;:-)</span><br>Academic page: <a href="https://pisanorg.github.io/yusuf/">https://pisanorg.github.io/yusuf/</a><br>More apps: <a href="https://hintwise.org/">hintwise.org</a></p><p>Yusuf Pisan, Chief Education Officer, HintWise</p></aside></template></site-footer>
+  </body>
+</html>

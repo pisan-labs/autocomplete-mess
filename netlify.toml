@@ -1,0 +1,41 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+  # Every Netlify build costs credits. Skip the build when none of the site's
+  # inputs changed (a CHANGES.md or README edit): exit 0 means "skip". With no
+  # earlier build to compare (CACHED_COMMIT_REF empty), git diff fails and the
+  # build runs. Not yet tried on Netlify: check the first skipped build's log.
+  ignore = "git diff --quiet $CACHED_COMMIT_REF $COMMIT_REF -- src public netlify data index.html csp.ts vite.config.ts package.json package-lock.json netlify.toml tsconfig.json"
+
+[build.environment]
+  NODE_VERSION = "22"
+  # Public by design (claude-built-apps platform/supabase.json): the HintWise
+  # sign-in. Used only while src/shared/config.ts switches sign-in on; the
+  # anon key reaches only what row level security allows.
+  VITE_SUPABASE_URL = "https://auth.hintwise.org"
+  VITE_SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFya3R4bHJseWNlZmZ5b3pkd2hxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY4ODEwMTAsImV4cCI6MjA5MjQ1NzAxMH0.Vuku-irT3kAHZYibK23q6dpyOEqV_Eg5zB78I3dyshE"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+# The full Content-Security-Policy is a <meta> tag in the built page (csp.ts);
+# frame-ancestors only works as a header.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "frame-ancestors 'none'"
+    Referrer-Policy = "strict-origin"
+    X-Content-Type-Options = "nosniff"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    Strict-Transport-Security = "max-age=31536000"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    X-Robots-Tag = "noindex"

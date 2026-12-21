@@ -7,11 +7,14 @@
  *
  * How they are made, so that no count picks the answer (review of main, AM.1):
  *
- * - Two of the changed words are chosen. For each, one other real word is
- *   found (a common English word from SCOWL, wordlist-english) that is as
- *   far from the mess's word as the right word is, by the same measures:
- *   letters to change, letters in common at the start and at the end, and,
- *   where it can, length and how common the word is.
+ * - Two of the changed words are chosen, preferring right words that are not
+ *   common in the game's own text (a common one, like "the", has few equally
+ *   common words near its mess word). For each, one other real word is found
+ *   (a common English word from SCOWL, wordlist-english) that is as far from
+ *   the mess's word as the right word is, by the same measures: letters to
+ *   change, letters in common at the start and at the end, and, where it can,
+ *   length and how common the word is, by SCOWL's levels and by how often it
+ *   is in the game's answers.
  * - The four choices are the four ways to fill those two places: right and
  *   right (the answer), other and right, right and other, other and other.
  *   Every other word is the answer's.
@@ -97,8 +100,18 @@ function dressed(token: string, word: string): string {
   return `${before}${cased}${after}`;
 }
 
+/**
+ * How often each word is in the game's answers, both decks: the commonness a
+ * script could count from the game's own text (review, AM.28). Filled in main().
+ */
+const textCount = new Map<string, number>();
+/** Counts in rough bands: 0 (in no other answer), 1 (up to 2), 2 (up to 6), 3 (up to 20), 4 (more). */
+const band = (n: number) => (n <= 0 ? 0 : n <= 2 ? 1 : n <= 6 ? 2 : n <= 20 ? 3 : 4);
+
 interface Place {
   index: number;
+  /** How common the right word is in the game's own text (band); a common one is hard to match, so a place with a rarer one is chosen first. */
+  common: number;
   /** How far the best other word is from matching the right word's relation with the mess's word; 0 is a full match. */
   cost: number;
   /** Of the best other word: how many measures it misses in the direction most words near the mess's word do. */
@@ -119,6 +132,8 @@ function place(index: number, r: string, m: string, rng: () => number): Place | 
   const pre = lead(r, m);
   const suf = tail(r, m);
   const rank = levelRank(r);
+  // The right word's count in the other answers (this one is not shown at an unchanged place).
+  const rBand = band((textCount.get(r) ?? 1) - 1);
   const pool: string[] = [];
   for (let len = m.length - d; len <= m.length + d; len++) pool.push(...(byLength.get(len) ?? []));
   const costed = pool
@@ -141,7 +156,10 @@ function place(index: number, r: string, m: string, rng: () => number): Place | 
         (w.length > r.length ? 2 : w.length < r.length ? 1 : 0) +
         3 * Math.max(0, levelRank(w) - rank) +
         Math.max(0, rank - levelRank(w)) +
-        Number((w[0] === m[0]) !== (r[0] === m[0]) || (w.at(-1) === m.at(-1)) !== (r.at(-1) === m.at(-1))),
+        Number((w[0] === m[0]) !== (r[0] === m[0]) || (w.at(-1) === m.at(-1)) !== (r.at(-1) === m.at(-1))) +
+        // As common in the game's own text as the right word; rarer costs more than commoner, as with levels.
+        TEXT_WEIGHT * Math.max(0, rBand - band(textCount.get(w) ?? 0)) +
+        Math.max(0, band(textCount.get(w) ?? 0) - rBand),
       // Where a measure cannot match, lean the way that evens out over the whole pool: the
       // words near a mess's word tend to be rarer and longer than the right word, and to
       // share less of its start, so an other word that is not is preferred.
@@ -154,7 +172,7 @@ function place(index: number, r: string, m: string, rng: () => number): Place | 
       k: rng(),
     }))
     .sort((x, y) => x.cost - y.cost || x.lean - y.lean || x.k - y.k);
-  return costed.length ? { index, cost: costed[0].cost, lean: costed[0].lean, others: costed.map((c) => c.w) } : null;
+  return costed.length ? { index, common: rBand, cost: costed[0].cost, lean: costed[0].lean, others: costed.map((c) => c.w) } : null;
 }
 
 function decoysOf(row: Row): { decoys: string[]; cost: number[] } | null {
@@ -172,7 +190,8 @@ function decoysOf(row: Row): { decoys: string[]; cost: number[] } | null {
     const p = place(i, r, w, rng);
     if (p) places.push(p);
   }
-  const order = places.map((p) => ({ p, k: rng() })).sort((x, y) => x.p.cost - y.p.cost || x.p.lean - y.p.lean || x.k - y.k).map((x) => x.p);
+  const rank = (p: Place) => p.cost + COMMON_WEIGHT * p.common;
+  const order = places.map((p) => ({ p, k: rng() })).sort((x, y) => rank(x.p) - rank(y.p) || x.p.lean - y.p.lean || x.k - y.k).map((x) => x.p);
   if (order.length < 2) return null;
   const right = new Set([row.answer, ...(row.accept ?? [])].map(normalize));
   // The first two places, then each pair after, until the four choices are four different sentences.
@@ -195,8 +214,26 @@ function decoysOf(row: Row): { decoys: string[]; cost: number[] } | null {
   return null;
 }
 
+/**
+ * How much a common right word counts against its place, and how much an
+ * other word rarer in the game's text than the right word costs, per band.
+ * Measured (review round 2, AM.28): heavier weights lower the commonness
+ * rules a little more but push "same first letter" past test/pick-fair.test.ts's
+ * limit; these keep every rule there under it.
+ */
+const COMMON_WEIGHT = 3;
+const TEXT_WEIGHT = 4;
+
 function main(): void {
   const all = process.argv.includes('--all');
+  for (const file of FILES) {
+    for (const row of JSON.parse(readFileSync(file, 'utf8')) as Row[]) {
+      for (const t of row.answer.trim().split(/\s+/)) {
+        const m = TOKEN.exec(t);
+        if (m) textCount.set(m[2].toLowerCase(), (textCount.get(m[2].toLowerCase()) ?? 0) + 1);
+      }
+    }
+  }
   const used = new Map<number, number>();
   const missing: string[] = [];
   for (const file of FILES) {

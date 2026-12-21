@@ -9,6 +9,14 @@
  * level by construction, so exactly chance. The others depend on which real
  * words lie near each mess word, and scripts/make-decoys.mts evens them out
  * as far as the words allow; 0.31 leaves room for that.
+ *
+ * How common the words are is the exception (review round 2, AM.28): the
+ * right word is often an everyday one ("the", "to") and few words as common
+ * lie near its mess word. Counted from the game's own text, as a script
+ * could count it from the choices shown, it finds the answer about 0.37 to
+ * 0.39 of the time (an everyday frequency list, measured outside the
+ * repository, about 0.38); the limits below pin that, so it cannot grow
+ * unnoticed. data/README.md and the README say so.
  */
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
@@ -60,6 +68,32 @@ const RULES: Record<string, { rule: Rule; limit: number }> = {
   'words in a dictionary': { rule: wordByWord((c) => Number(commonness.has(c))), limit: 0.31 },
 };
 
+/**
+ * How often each word is shown at a place where all four choices agree, over
+ * a whole pool: a word list a script can build from the game alone.
+ */
+function shownCounts(mode: 'sayings-pick' | 'texts-pick'): Map<string, number> {
+  const count = new Map<string, number>();
+  for (const p of poolOf(PUZZLES, mode)) {
+    const cs = [p.answer, ...(p.decoys ?? [])].map(words);
+    cs[0].forEach((w, i) => {
+      if (cs.every((c) => c[i] === w)) count.set(core(w), (count.get(core(w)) ?? 0) + 1);
+    });
+  }
+  return count;
+}
+
+const FROM_THE_GAME: Record<string, { rule: (count: Map<string, number>) => Rule; limit: number }> = {
+  'how often its words are shown in the game': { rule: (count) => wordByWord((c) => count.get(c) ?? 0), limit: 0.42 },
+  'its words among the 100 the game shows most': {
+    rule: (count) => {
+      const top = new Set([...count].sort((a, b) => b[1] - a[1]).slice(0, 100).map(([w]) => w));
+      return wordByWord((c) => Number(top.has(c)));
+    },
+    limit: 0.34,
+  },
+};
+
 /** How often the rule's best choice is the answer, ties shared. */
 function hitRate(mode: 'sayings-pick' | 'texts-pick', rule: Rule, direction: 1 | -1): number {
   const pool = poolOf(PUZZLES, mode);
@@ -78,6 +112,13 @@ describe.each(['sayings-pick', 'texts-pick'] as const)('%s: no rule blind to the
   it.each(Object.entries(RULES))('%s', (_name, { rule, limit }) => {
     for (const direction of [1, -1] as const) {
       expect(hitRate(mode, rule, direction)).toBeLessThanOrEqual(limit + 1e-9);
+    }
+  });
+
+  it.each(Object.entries(FROM_THE_GAME))('%s (counted from the game itself; above chance, pinned)', (_name, { rule, limit }) => {
+    const count = shownCounts(mode);
+    for (const direction of [1, -1] as const) {
+      expect(hitRate(mode, rule(count), direction)).toBeLessThanOrEqual(limit + 1e-9);
     }
   });
 });

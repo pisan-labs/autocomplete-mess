@@ -37,7 +37,7 @@ import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
 import { bearerToken, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
 import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withoutPlayer, withScore, type StoredEntry } from './board';
-import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, seenAfter, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
+import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { update, type KV } from './store';
 
@@ -234,15 +234,16 @@ async function start(req: Request, body: Record<string, unknown>, deps: Deps): P
   }
   const pool = poolOf(deps.puzzles, mode);
   const player = await playerIfKnown(req, body, deps);
-  const avoid = player ? idsOf((await deps.kv.get(seenKey(player, mode)))?.value) : [];
-  const first = pickNext(pool, [], 0, deps.rng, avoid);
+  const record = player ? idsOf((await deps.kv.get(seenKey(player, mode)))?.value) : [];
+  const first = pickNext(pool, [], 0, deps.rng, record);
   if (!first) return fail(503, 'no-puzzles', 'There are no sentences to play in this game just now.');
   const now = deps.now();
   const id = newRunId(now, deps.randomId());
-  const run = newRun(id, mode, now, first, deps.rng, player, avoid);
+  const run = newRun(id, mode, now, first, deps.rng, player, player ? recordAfter(record, first, pool, []) : []);
   if (!(await deps.kv.create(runKey(id) as string, run))) {
     return fail(503, 'store', 'The game could not start. Please try again.');
   }
+  if (player) await remember(player, mode, first, [], deps);
   const out: StartResponse = { runId: id, mode, streak: 0, puzzle: toView(first, run.choices), poolSize: pool.length };
   return json(201, out);
 }
@@ -262,17 +263,21 @@ function currentPuzzle(run: Run, deps: Deps): Puzzle {
   return p;
 }
 
-async function save(key: string, etag: string, step: Step, deps: Deps): Promise<Response> {
+/**
+ * A sentence joins the player's record the moment it is shown, not when the
+ * game ends: a game left open has shown its sentences, and the answers of
+ * those solved, all the same (review of main, AM.17).
+ */
+async function remember(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], deps: Deps): Promise<void> {
+  const pool = poolOf(deps.puzzles, mode);
+  await update(deps.kv, seenKey(player, mode), (cur) => ({ v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun) }));
+}
+
+async function save(key: string, etag: string, step: Step, deps: Deps, served: Puzzle | null = null): Promise<Response> {
   if (!(await deps.kv.replace(key, step.run, etag))) {
     return fail(409, 'busy', 'Your last answer is still being checked. Please wait a moment.');
   }
-  // A finished run's sentences join the player's record, so their next game
-  // shows others. Only a finished run reveals answers, so only it counts.
-  if (step.run.status === 'over' && step.run.player) {
-    const { player, mode, seen } = step.run;
-    const poolSize = poolOf(deps.puzzles, mode).length;
-    await update(deps.kv, seenKey(player, mode), (cur) => ({ v: 1, ids: seenAfter(idsOf(cur), seen, poolSize) }));
-  }
+  if (served && step.run.player) await remember(step.run.player, step.run.mode, served, step.run.seen, deps);
   return json(200, step.response);
 }
 
@@ -296,7 +301,11 @@ async function guess(body: Record<string, unknown>, deps: Deps): Promise<Respons
   const answer = answerFrom(body, run);
   const pool = poolOf(deps.puzzles, run.mode);
   const step = applyAnswer(run, puzzle, answer, deps.now(), (r) => pickNext(pool, r.seen, r.streak, deps.rng, r.avoid ?? []), deps.rng);
-  return save(key, etag, step, deps);
+  // A right answer that brings a new sentence: the run keeps its copy of the record up to date,
+  // so its next pick still prefers what is new to the player.
+  const served = step.run.current !== run.current ? (pool.find((p) => p.id === step.run.current) ?? null) : null;
+  if (served && step.run.player) step.run = { ...step.run, avoid: recordAfter(run.avoid ?? [], served, pool, step.run.seen) };
+  return save(key, etag, step, deps, served);
 }
 
 async function surrender(body: Record<string, unknown>, deps: Deps): Promise<Response> {
@@ -449,8 +458,8 @@ async function adoptSeen(device: string, account: string, deps: Deps): Promise<v
   for (const mode of MODES) {
     const from = await deps.kv.get(seenKey(device, mode));
     if (!from) continue;
-    const poolSize = poolOf(deps.puzzles, mode).length;
-    await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: seenAfter(idsOf(cur), idsOf(from.value), poolSize) }));
+    const pool = poolOf(deps.puzzles, mode);
+    await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool) }));
     await deps.kv.delete(seenKey(device, mode));
   }
 }

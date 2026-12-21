@@ -6,12 +6,15 @@
  *   (type it, or pick it from four). Each mode has its own pool of sentences
  *   (owner, 21 December 2026: "the sentences for multiple choice and type it
  *   should be separate so no extra advantage to people who play them").
- * - It shows one sentence at a time and never repeats one. It also prefers
- *   sentences this player has not been shown in earlier games of the mode
- *   (`avoid`), so starting again gives no head start.
+ * - It shows one sentence at a time and never repeats one.
  * - The streak decides how hard the next sentence is: level 1 for a streak
- *   of 0 to 4, level 2 for 5 to 11, level 3 from 12. When a level runs out,
- *   the nearest level with sentences left is used.
+ *   of 0 to 4, level 2 for 5 to 11, level 3 from 12. When a level runs out
+ *   in this run, the nearest level with sentences left is used.
+ * - Within that level it prefers sentences this player has not been shown
+ *   in any earlier game of the mode (`avoid`, their record). A sentence joins
+ *   the record the moment it is shown, so leaving a game counts as playing
+ *   it (review of main, AM.17). Each level is its own cycle: once every
+ *   sentence of a level has been shown, that level starts again (AM.18).
  * - A correct answer adds one to the streak. In Type it, a close guess gets
  *   one more try at that sentence. A wrong answer, or giving up, ends the run.
  * - Solving every sentence in the deck ends the run as a perfect run.
@@ -47,7 +50,7 @@ export interface Run {
   seen: string[];
   /** Who plays (a hash, as on the boards), or null when unknown; set at the start. */
   player?: string | null;
-  /** Sentences this player was shown in earlier games of this mode, taken at the start. */
+  /** The player's record of sentences shown in this mode (recordAfter), as of this run's last sentence. */
   avoid?: string[];
   /** Type it: the close-guess retry for the current sentence has been used. */
   closeUsed: boolean;
@@ -95,23 +98,48 @@ export function poolOf(puzzles: readonly Puzzle[], mode: Mode): Puzzle[] {
 }
 
 /**
- * `pool` is one mode's. Never one `seen` in this run; and, while there are
- * others left, never one in `avoid` (shown to this player in earlier games).
+ * `pool` is one mode's. Never one `seen` in this run. The level comes first:
+ * the one the streak calls for, or the nearest with sentences left in this
+ * run (a tie goes to the harder: the streak earned it). Within it, one not in
+ * `avoid` (the player's record) while any are left.
  */
 export function pickNext(pool: readonly Puzzle[], seen: readonly string[], streak: number, rng: Rng, avoid: readonly string[] = []): Puzzle | null {
   const inRun = new Set(seen);
   const notInRun = pool.filter((p) => !inRun.has(p.id));
   if (notInRun.length === 0) return null;
-  const before = new Set(avoid);
-  const fresh = notInRun.filter((p) => !before.has(p.id));
-  const left = fresh.length > 0 ? fresh : notInRun;
   const want = levelFor(streak);
   const gap = (p: Puzzle) => Math.abs(p.level - want);
-  const nearest = Math.min(...left.map(gap));
-  // Ties between a level above and below go to the harder one: the streak earned it.
-  const atGap = left.filter((p) => gap(p) === nearest);
+  const nearest = Math.min(...notInRun.map(gap));
+  const atGap = notInRun.filter((p) => gap(p) === nearest);
   const top = Math.max(...atGap.map((p) => p.level));
-  return pickOne(atGap.filter((p) => p.level === top), rng);
+  const level = atGap.filter((p) => p.level === top);
+  const before = new Set(avoid);
+  const fresh = level.filter((p) => !before.has(p.id));
+  return pickOne(fresh.length > 0 ? fresh : level, rng);
+}
+
+/**
+ * The player's record of sentences shown in a mode, once `served` has been
+ * shown: ids no longer in the pool dropped, `served` added. When `served` was
+ * already in it, its level had nothing new left, so that level's cycle
+ * starts again: its other ids go, except those shown in this run (`inRun`).
+ * The record never holds more than the pool.
+ */
+export function recordAfter(record: readonly string[], served: Puzzle, pool: readonly Puzzle[], inRun: readonly string[]): string[] {
+  const live = new Set(pool.map((p) => p.id));
+  let kept = record.filter((id) => live.has(id));
+  if (kept.includes(served.id)) {
+    const sameLevel = new Set(pool.filter((p) => p.level === served.level).map((p) => p.id));
+    const thisRun = new Set(inRun);
+    kept = kept.filter((id) => !sameLevel.has(id) || thisRun.has(id));
+  }
+  return [...new Set([...kept, served.id])];
+}
+
+/** Two records of one mode as one (a device's joining an account's), without ids no longer in the pool. */
+export function recordsMerged(a: readonly string[], b: readonly string[], pool: readonly Puzzle[]): string[] {
+  const live = new Set(pool.map((p) => p.id));
+  return [...new Set([...a, ...b])].filter((id) => live.has(id));
 }
 
 export function words(text: string): string[] {
@@ -201,16 +229,6 @@ export type Answer = { kind: 'text'; text: string } | { kind: 'choice'; index: n
 function ended(run: Run, now: Date, perfect: boolean): Run {
   // The snapshot of earlier games is not needed once the run is over.
   return { ...run, status: 'over', current: null, choices: null, closeUsed: false, endedAt: now.toISOString(), perfect, avoid: [] };
-}
-
-/**
- * The player's record of sentences shown in a mode, after a run: the run's
- * added to it. Once it holds the whole pool, a new cycle starts from this
- * run's alone, so the record never grows past the pool.
- */
-export function seenAfter(before: readonly string[], run: readonly string[], poolSize: number): string[] {
-  const all = [...new Set([...before, ...run])];
-  return all.length >= poolSize ? [...new Set(run)] : all;
 }
 
 /**

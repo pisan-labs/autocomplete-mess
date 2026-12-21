@@ -26,9 +26,10 @@ A near miss (a typo or two) gets one more try at that sentence.
 
 Each of the four games has its own sentences and its own leaderboard, for all
 time and for this week (weeks start on Monday, UTC). No sentence is in two
-games, and a new game shows you sentences you have not been shown before in
-that game, until you have seen them all, so starting again gives no head
-start.
+games. A sentence counts as shown the moment it is on your screen, whether you
+finish the game, give up or close the tab, and it does not come back in that
+game until you have seen every sentence of its level; so starting again gives
+no head start.
 
 ## What is stored, and how to delete it
 
@@ -41,8 +42,8 @@ start.
 - **Games in progress:** which sentences you have seen and your streak, kept on
   the server so that answers never reach your browser early. Unfinished games
   are deleted after two days. What you type as guesses is not kept.
-- **Sentences you have been shown** in each game's finished games, so your next
-  game gives you new ones.
+- **Sentences you have been shown** in each game, so your next game gives you
+  new ones.
 - **To limit abuse,** a scrambled form of your internet address is kept for an
   hour to count how many games it starts.
 - Everything is kept in Netlify Blobs, the storage of the site’s host.
@@ -56,11 +57,11 @@ account** also removes them before deleting your HintWise account.
 ## One honest limitation
 
 The board is for fun, not proof. Answers are shown when a game ends. Each game
-has hundreds of sentences and does not repeat them for you until you have seen
-them all, but someone who plays a great deal will still start to remember
-them, and a determined cheat could collect them. Names are checked against a word filter and the site’s
-owner removes anything it misses, but a name is not verified unless its holder
-signs in.
+has hundreds of sentences and does not repeat one for you until you have seen
+every sentence of its level, but someone who plays a great deal will still
+start to remember them, and a determined cheat could collect them. Names are
+checked against a word filter and the site’s owner removes anything it misses,
+but a name is not verified unless its holder signs in.
 
 ## For developers
 

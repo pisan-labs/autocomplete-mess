@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_BODY_BYTES, MAX_GUESS_CHARS, STARTS_PER_HOUR } from '../netlify/functions/lib/handler';
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
+import { sha256Hex } from '../netlify/functions/lib/ids';
 import { answerOf, finishedRun, handle, harness, TEST_PUZZLES, TOKEN_A, TOKEN_B } from './helpers';
 
 describe('routing', () => {
@@ -113,15 +114,25 @@ describe('a new game after earlier ones', () => {
     return first;
   }
 
-  it('shows the player sentences they have not been shown, until all have been', async () => {
-    const h = harness();
-    // sayings-type has three sentences; rng 0 picks the first that fits.
+  // Three level-1 sentences more in sayings-type, so a streak of 0 has a cycle to go through.
+  const roomy = () =>
+    harness({
+      puzzles: [
+        ...TEST_PUZZLES,
+        { id: 's6', deck: 'sayings', style: 'type', level: 1, answer: 'Look before you leap', mess: 'Loop befire yew lean' },
+        { id: 's7', deck: 'sayings', style: 'type', level: 1, answer: 'Haste makes waste', mess: 'Hasty males wasps' },
+      ],
+    });
+
+  it('shows the player level-1 sentences they have not been shown, until all have been', async () => {
+    const h = roomy();
+    // Level 1 is s1, s6, s7; rng 0 picks the first that fits.
     expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s1');
-    // s1 was shown: the next game skips it, though the streak calls for level 1.
-    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s2');
-    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s3');
-    // All three shown: a new cycle starts.
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s6');
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s7');
+    // All three shown: level 1 starts again, and stays level 1 (review of main, AM.18).
     expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s1');
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s6');
     // Another player, and a player with no token, start from the beginning.
     expect(await playThrough(h, 'sayings-type', TOKEN_B)).toBe('s1');
     expect(await playThrough(h, 'sayings-type')).toBe('s1');
@@ -132,41 +143,41 @@ describe('a new game after earlier ones', () => {
     const h = harness();
     await playThrough(h, 'sayings-type', TOKEN_A);
     expect(await playThrough(h, 'sayings-pick', TOKEN_A)).toBe('s4');
-    expect(await playThrough(h, 'sayings-pick', TOKEN_A)).toBe('s5');
   });
 
-  it('counts only finished games: a game left open shows its sentence again later', async () => {
-    const h = harness();
-    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
-    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s1');
-  });
-
-  it('records every sentence of a game that solved some', async () => {
-    const h = harness();
+  it('counts a sentence when it is shown: a game left open does not bring it back (AM.17)', async () => {
+    const h = roomy();
+    // s1 is solved (its answer shown), s6 is on screen, and the tab is closed.
     const start = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
-    const runId = start.body.runId as string;
-    const r = await h.call('POST', '/api/runs/guess', { runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
-    expect((r.body.next as { id: string }).id).toBe('s2');
-    await h.call('POST', '/api/runs/guess', { runId, guess: 'wrong' });
-    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s3');
+    const r = await h.call('POST', '/api/runs/guess', { runId: start.body.runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
+    expect((r.body.next as { id: string }).id).toBe('s6');
+    expect((await h.kv.get(`seen/${await sha256Hex(`player:${TOKEN_A}`)}/sayings-type`))?.value).toEqual({ v: 1, ids: ['s1', 's6'] });
+    // The next game opens on the one level-1 sentence not yet shown.
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s7');
+  });
+
+  it('a game left open at its first sentence counts that sentence too', async () => {
+    const h = roomy();
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s6');
   });
 
   it('follows a signed-in player, and an expired sign-in falls back to the device', async () => {
-    const h = harness();
+    const h = roomy();
     const session = { authorization: 'Bearer good-session-token' };
     expect(await playThrough(h, 'sayings-type', TOKEN_A, session)).toBe('s1');
-    expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s2');
+    expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s6');
     expect(await playThrough(h, 'sayings-type', TOKEN_A, { authorization: 'Bearer expired-session-token' })).toBe('s1');
-    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s2');
+    expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s6');
   });
 
   it('a device’s record joins the account on sign-in, and Forget me clears it', async () => {
-    const h = harness();
+    const h = roomy();
     const session = { authorization: 'Bearer good-session-token' };
     await playThrough(h, 'sayings-type', TOKEN_A);
     await h.call('POST', '/api/me', { token: TOKEN_A }, session);
     expect(await h.kv.keys('seen/')).toHaveLength(1);
-    expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s2');
+    expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s6');
     expect((await h.call('POST', '/api/forget', { token: TOKEN_B }, session)).body).toEqual({ forgotten: true });
     expect(await h.kv.keys('seen/')).toEqual([]);
     expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s1');

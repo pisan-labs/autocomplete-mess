@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   poolOf,
-  seenAfter,
+  recordAfter,
+  recordsMerged,
   applyAnswer,
   changedPositions,
   choicesFor,
@@ -51,12 +52,15 @@ describe('pickNext', () => {
     expect(poolOf(pool, 'texts-pick')).toEqual([]);
   });
 
-  it('prefers sentences the player was not shown in earlier games, while any are left', () => {
+  it('prefers, within the level, sentences the player was not shown in earlier games', () => {
     expect(pickNext(sayings, [], 0, first, ['a1'])?.id).toBe('a2');
-    // Level 1 all shown before: an unshown sentence of another level beats a repeat.
-    expect(pickNext(sayings, [], 0, first, ['a1', 'a2'])?.id).toBe('b1');
-    // Everything shown before: repeats are allowed again, never within the run.
+    // Level 1 all shown before: still level 1, as the streak calls for; its cycle starts again.
+    expect(pickNext(sayings, [], 0, first, ['a1', 'a2'])?.id).toBe('a1');
+    expect(pickNext(sayings, [], 0, first, ['a1', 'a2', 'b1', 'c1'])?.id).toBe('a1');
+    // Never within the run.
     expect(pickNext(sayings, ['a1'], 0, first, ['a1', 'a2', 'b1', 'c1'])?.id).toBe('a2');
+    // A regular player's streak of 6 still gets level 2, new to them if any is.
+    expect(pickNext([...sayings, P('b2', 2)], [], 6, first, ['b1'])?.id).toBe('b2');
   });
 
   it('picks from the level the streak calls for', () => {
@@ -82,12 +86,33 @@ describe('pickNext', () => {
 });
 
 describe('the record of sentences shown', () => {
-  it('adds a run’s sentences without repeats', () => {
-    expect(seenAfter(['a', 'b'], ['b', 'c'], 10)).toEqual(['a', 'b', 'c']);
+  const sayings = poolOf(pool, 'sayings-type');
+  const byId = (id: string) => sayings.find((p) => p.id === id)!;
+
+  it('adds each sentence as it is shown, once', () => {
+    expect(recordAfter([], byId('a1'), sayings, [])).toEqual(['a1']);
+    expect(recordAfter(['a1'], byId('b1'), sayings, ['a1', 'b1'])).toEqual(['a1', 'b1']);
   });
 
-  it('starts a new cycle from this run’s once the whole pool has been shown', () => {
-    expect(seenAfter(['a', 'b', 'c'], ['d', 'd'], 4)).toEqual(['d']);
+  it('starts a level’s cycle again when a sentence of it comes round a second time, keeping this run’s', () => {
+    // a1 and a2 were both shown; a1 again: level 1 starts over with a1, and b1 stays.
+    expect(recordAfter(['a1', 'a2', 'b1'], byId('a1'), sayings, [])).toEqual(['b1', 'a1']);
+    // Within a run that has shown a2, a2 stays in the new cycle.
+    expect(recordAfter(['a1', 'a2', 'b1'], byId('a1'), sayings, ['a2', 'a1'])).toEqual(['a1', 'a2', 'b1']);
+  });
+
+  it('drops sentences a deploy retired, so they never hold a cycle open', () => {
+    expect(recordAfter(['gone1', 'gone2', 'a1'], byId('a2'), sayings, [])).toEqual(['a1', 'a2']);
+    expect(recordsMerged(['a1', 'gone'], ['a1', 'b1'], sayings)).toEqual(['a1', 'b1']);
+  });
+
+  it('never grows past the pool', () => {
+    let record: string[] = [];
+    for (let game = 0; game < 20; game++) {
+      const p = pickNext(sayings, [], game % 13, first, record)!;
+      record = recordAfter(record, p, sayings, [p.id]);
+      expect(record.length).toBeLessThanOrEqual(sayings.length);
+    }
   });
 });
 

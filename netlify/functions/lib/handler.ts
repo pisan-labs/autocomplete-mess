@@ -36,9 +36,11 @@ import {
 import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
 import { bearerToken, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
+import { KEEP_WEEKS } from './cleanup';
 import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withoutPlayer, withScore, type StoredEntry } from './board';
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
+import { addressWithin, playerWithin } from './limits';
 import { update, type KV } from './store';
 
 export interface Deps {
@@ -57,8 +59,7 @@ export interface Deps {
 
 export const MAX_BODY_BYTES = 2_048;
 export const MAX_GUESS_CHARS = 300;
-/** New runs per visitor per hour: generous for a person, a wall for a script. */
-export const STARTS_PER_HOUR = 120;
+export { STARTS_PER_HOUR } from './limits';
 
 export function json(status: number, body: unknown, cache = 'no-store'): Response {
   return new Response(JSON.stringify(body), {
@@ -191,16 +192,11 @@ async function identify(req: Request, body: Record<string, unknown>, deps: Deps)
   return (await whoIs(req, body, deps)).player;
 }
 
-async function underHourlyLimit(deps: Deps): Promise<boolean> {
-  if (!deps.clientIp) return true;
-  const hour = deps.now().toISOString().slice(0, 13).replace(/[-T]/g, '');
-  // Only a hash prefix of the IP is kept, and only for the hour (cleanup.mts).
-  const who = (await deps.sha256Hex(`ip:${deps.clientIp}`)).slice(0, 16);
-  const result = await update(deps.kv, `rate/${hour}/${who}`, (cur) => {
-    const n = cur && typeof cur === 'object' && typeof (cur as { n?: unknown }).n === 'number' ? (cur as { n: number }).n : 0;
-    return n >= STARTS_PER_HOUR ? undefined : { n: n + 1 };
-  });
-  return result.written;
+const BUSY_NETWORK = 'A great many games have come from your network this hour. Please try again in a little while.';
+
+/** The other requests that write are counted per address (limits.ts), before any work or sign-in check. */
+async function slowDownOther(deps: Deps): Promise<void> {
+  if (!(await addressWithin('other', deps.clientIp, deps))) reject(429, 'slow-down', BUSY_NETWORK);
 }
 
 /**
@@ -229,11 +225,13 @@ function idsOf(x: unknown): string[] {
 async function start(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   const mode = body.mode;
   if (!isMode(mode)) return fail(400, 'bad-mode', 'Choose a game to play.');
-  if (!(await underHourlyLimit(deps))) {
+  // The address first: it costs no call to the sign-in service.
+  if (!(await addressWithin('start', deps.clientIp, deps))) return fail(429, 'slow-down', BUSY_NETWORK);
+  const player = await playerIfKnown(req, body, deps);
+  if (player && !(await playerWithin(player, deps))) {
     return fail(429, 'slow-down', 'That is a lot of games in one hour. Please take a short break and come back.');
   }
   const pool = poolOf(deps.puzzles, mode);
-  const player = await playerIfKnown(req, body, deps);
   const record = player ? idsOf((await deps.kv.get(seenKey(player, mode)))?.value) : [];
   const first = pickNext(pool, [], 0, deps.rng, record);
   if (!first) return fail(503, 'no-puzzles', 'There are no sentences to play in this game just now.');
@@ -350,6 +348,7 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   if (problem) return fail(422, 'bad-name', problem);
   const name = cleanName(body.name);
   if (isBlockedName(name)) return fail(422, 'name-blocked', "That name can't go on the board. Please choose another.");
+  await slowDownOther(deps);
   const player = await identify(req, body, deps);
 
   const { key, run, etag } = await loadRun(body, deps);
@@ -465,6 +464,7 @@ async function adoptSeen(device: string, account: string, deps: Deps): Promise<v
 }
 
 async function me(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  await slowDownOther(deps);
   const { player, device } = await whoIs(req, body, deps);
   if (device) await adopt(device, player, deps);
   const record = asPlayer((await deps.kv.get(`player/${player}`))?.value);
@@ -472,21 +472,37 @@ async function me(req: Request, body: Record<string, unknown>, deps: Deps): Prom
   return json(200, out);
 }
 
+/** Every board that can hold an entry: each mode's all-time board and the weeks the cleanup keeps (an hour's lag included). */
+function boardsKept(now: Date): string[] {
+  const weeks = new Set<string>();
+  for (let back = 0; back <= KEEP_WEEKS + 1; back++) weeks.add(isoWeek(new Date(now.getTime() - back * 7 * 86_400_000)));
+  return MODES.flatMap((mode) => [boardKey(mode, 'all', ''), ...[...weeks].map((w) => boardKey(mode, 'week', w))]);
+}
+
 async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
+  await slowDownOther(deps);
   const player = await identify(req, body, deps);
   const recordKey = `player/${player}`;
   const record = await deps.kv.get(recordKey);
   const held = asPlayer(record?.value);
   if (held?.name) await releaseName(held.name, player, deps);
   let removed = false;
-  // Every board still kept: each mode's all-time board and its recent weeks (cleanup.mts keeps a few).
-  for (const key of await deps.kv.keys('board/')) {
-    removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, player))).written || removed;
+  // A score writes the player's record before any board, so no record means no entry anywhere.
+  if (record) {
+    for (const key of boardsKept(deps.now())) {
+      removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, player))).written || removed;
+    }
+    await deps.kv.delete(recordKey);
   }
-  if (record) await deps.kv.delete(recordKey);
-  const seen = await deps.kv.keys(`seen/${player}/`);
-  for (const key of seen) await deps.kv.delete(key);
-  const out: ForgetResult = { forgotten: removed || !!record || seen.length > 0 };
+  let seen = false;
+  for (const mode of MODES) {
+    const key = seenKey(player, mode);
+    if (await deps.kv.get(key)) {
+      await deps.kv.delete(key);
+      seen = true;
+    }
+  }
+  const out: ForgetResult = { forgotten: removed || !!record || seen };
   return json(200, out);
 }
 

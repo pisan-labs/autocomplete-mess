@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_BODY_BYTES, MAX_GUESS_CHARS, STARTS_PER_HOUR } from '../netlify/functions/lib/handler';
+import { addressPart, OTHER_PER_ADDRESS_HOUR, STARTS_PER_ADDRESS_HOUR } from '../netlify/functions/lib/limits';
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { sha256Hex } from '../netlify/functions/lib/ids';
 import { answerOf, finishedRun, handle, harness, TEST_PUZZLES, TOKEN_A, TOKEN_B } from './helpers';
@@ -82,20 +83,76 @@ describe('starting a run', () => {
     expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).body.error).toBe('no-puzzles');
   });
 
-  it(`allows ${STARTS_PER_HOUR} new runs an hour from one address, then asks for a break`, async () => {
+  it(`allows ${STARTS_PER_HOUR} new runs an hour per player, and others behind the same address go on`, async () => {
     const h = harness({ clientIp: '203.0.113.9' });
-    for (let i = 0; i < STARTS_PER_HOUR; i++) expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).status).toBe(201);
-    const r = await h.call('POST', '/api/runs', { mode: 'texts-type' });
+    for (let i = 0; i < STARTS_PER_HOUR; i++) expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A })).status).toBe(201);
+    const r = await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A });
     expect(r.status).toBe(429);
     expect(r.body.error).toBe('slow-down');
-    // Another address, and the next hour, are not affected.
-    h.deps.clientIp = '203.0.113.10';
-    expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).status).toBe(201);
-    h.deps.clientIp = '203.0.113.9';
+    // A classmate behind the same school address is not stopped (review of main, AM.2).
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B })).status).toBe(201);
+    // The next hour, the first player plays again.
     h.clock.now = new Date('2026-12-21T13:00:00Z');
-    expect((await h.call('POST', '/api/runs', { mode: 'texts-type' })).status).toBe(201);
-    // Only a hash prefix of the address is stored.
-    expect((await h.kv.keys('rate/')).join()).not.toContain('203.0.113');
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A })).status).toBe(201);
+  });
+
+  async function addressCounter(h: ReturnType<typeof harness>, kind: 'start' | 'other', ip: string) {
+    const hour = h.clock.now.toISOString().slice(0, 13).replace(/[-T]/g, '');
+    const salt = ((await h.kv.get(`salt/${hour}`))?.value as { salt: string }).salt;
+    return `rate/${hour}/${kind}-address/${(await sha256Hex(`${salt}:${addressPart(ip)}`)).slice(0, 16)}`;
+  }
+
+  it(`allows ${STARTS_PER_ADDRESS_HOUR} new runs an hour per address, and keeps no address`, async () => {
+    const h = harness({ clientIp: '203.0.113.9' });
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A })).status).toBe(201);
+    const key = await addressCounter(h, 'start', '203.0.113.9');
+    expect((await h.kv.get(key))?.value).toEqual({ n: 1 });
+    await h.kv.replace(key, { n: STARTS_PER_ADDRESS_HOUR }, (await h.kv.get(key))!.etag);
+    const r = await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B });
+    expect(r.status).toBe(429);
+    expect(r.body.message).toMatch(/your network/);
+    // Another address is not affected; nothing stored names either address.
+    h.deps.clientIp = '198.51.100.4';
+    expect((await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B })).status).toBe(201);
+    expect((await h.kv.keys('')).join()).not.toMatch(/203\.0\.113|198\.51\.100/);
+  });
+
+  it('counts an IPv6 visitor by their /64', async () => {
+    const h = harness({ clientIp: '2001:db8:1:2::a' });
+    await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A });
+    h.deps.clientIp = '2001:0db8:0001:0002:ffff:0:0:1';
+    await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_B });
+    expect((await h.kv.get(await addressCounter(h, 'start', '2001:db8:1:2::a')))?.value).toEqual({ n: 2 });
+  });
+
+  it('answers 201 or 429, never 503, to thirty starts sent at once from one address', async () => {
+    const h = harness({ clientIp: '203.0.113.9' });
+    // Every read waits a turn, so the thirty read the counter before any writes it.
+    const slow: KV = {
+      get: async (k) => {
+        await new Promise((r) => setTimeout(r, 0));
+        return h.kv.get(k);
+      },
+      create: (k, v) => h.kv.create(k, v),
+      replace: (k, v, e) => h.kv.replace(k, v, e),
+      delete: (k) => h.kv.delete(k),
+      keys: (p) => h.kv.keys(p),
+    };
+    h.deps.kv = slow;
+    const tokens = Array.from({ length: 30 }, (_, i) => String.fromCharCode(65 + (i % 26)).repeat(42) + String(i % 10));
+    const answers = await Promise.all(tokens.map((token) => h.call('POST', '/api/runs', { mode: 'texts-type', token })));
+    expect(answers.map((a) => a.status).filter((s) => s !== 201 && s !== 429)).toEqual([]);
+  });
+
+  it('counts names, Forget me and my data per address too', async () => {
+    const h = harness({ clientIp: '203.0.113.9' });
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).status).toBe(200);
+    const key = await addressCounter(h, 'other', '203.0.113.9');
+    expect((await h.kv.get(key))?.value).toEqual({ n: 1 });
+    await h.kv.replace(key, { n: OTHER_PER_ADDRESS_HOUR }, (await h.kv.get(key))!.etag);
+    for (const [path, body] of [['/api/forget', { token: TOKEN_A }], ['/api/me', { token: TOKEN_A }], ['/api/scores', { runId: '20261221-' + 'a'.repeat(22), name: 'Ada', token: TOKEN_A }]] as const) {
+      expect((await h.call('POST', path, body)).status, path).toBe(429);
+    }
   });
 
   it('answers 503 when the store cannot create the run', async () => {
@@ -422,6 +479,16 @@ describe('forget me', () => {
     expect(await h.kv.get('name/ada')).toBeNull();
     expect((await h.call('POST', '/api/me', { token: TOKEN_A })).body).toEqual({ name: null, best: {} });
     expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: false });
+  });
+
+  it('reads no board for a player with no record: a score writes the record first', async () => {
+    const h = harness();
+    await finishedRun(h, 1);
+    const read: string[] = [];
+    const watched = h.kv;
+    h.deps.kv = { get: (k) => (read.push(k), watched.get(k)), create: (k, v) => watched.create(k, v), replace: (k, v, e) => watched.replace(k, v, e), delete: (k) => watched.delete(k), keys: (p) => (read.push(`keys:${p}`), watched.keys(p)) };
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_B })).body).toEqual({ forgotten: false });
+    expect(read.filter((k) => k.includes('board'))).toEqual([]);
   });
 
   it('needs a token', async () => {

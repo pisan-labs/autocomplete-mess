@@ -44,8 +44,12 @@ no head start.
   are deleted after two days. What you type as guesses is not kept.
 - **Sentences you have been shown** in each game, so your next game gives you
   new ones.
-- **To limit abuse,** a scrambled form of your internet address is kept for an
-  hour to count how many games it starts.
+- **To limit abuse,** the games your browser (or account) and your internet
+  address start in an hour are counted, and so are the other requests from
+  your address that change something. The address is kept only as part of a
+  scramble mixed with a random value made for that hour; both are deleted
+  within about an hour after the hour ends, and after that the scramble can't
+  be turned back into the address.
 - Everything is kept in Netlify Blobs, the storage of the site’s host.
 - Visits are counted without cookies by HintWise’s own analytics.
 

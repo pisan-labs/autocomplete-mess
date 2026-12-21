@@ -16,7 +16,8 @@ All of it is in the repository:
   sign-in values (used only once sign-in is switched on).
 - **No secrets and no environment variables** to set in Netlify.
 - **Functions:** `api` (every `/api/*` address) and `cleanup` (scheduled
-  daily: old games, hourly counters, weekly boards older than eight weeks).
+  hourly: the counters of hours gone by, weekly boards older than two weeks,
+  games from before yesterday; it stops at 20 seconds and logs what is left).
 - **Netlify Blobs:** one site store, `autocomplete-mess`, made on first use.
   Nothing to set up.
 - **No Supabase schema, no migration, no gateway row.** The app calls no model.

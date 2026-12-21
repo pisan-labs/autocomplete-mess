@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { bearerToken, supabaseUser } from '../netlify/functions/lib/auth';
 import { isBlockedName } from '../netlify/functions/lib/blocklist';
-import { cleanup, KEEP_WEEKS } from '../netlify/functions/lib/cleanup';
+import { BATCH, BUDGET_MS, cleanup, KEEP_WEEKS } from '../netlify/functions/lib/cleanup';
 import { isToken, newRunId, randomId, runKey, sha256Hex } from '../netlify/functions/lib/ids';
-import { MemoryKV } from '../netlify/functions/lib/store';
+import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { isMode, modeOf, MODES, splitMode, deckOfMode } from '../src/shared/api';
 import { base64url } from '../src/shared/b64';
 import { cleanName, nameKey, nameProblem } from '../src/shared/name';
@@ -115,14 +115,72 @@ describe('the sign-in check', () => {
 });
 
 describe('cleanup', () => {
-  it('removes old runs, past hourly counters and old weekly boards, and keeps the rest', async () => {
+  it('removes past hourly counters and values, old weekly boards and old runs, and keeps the rest', async () => {
     const kv = new MemoryKV();
-    const keep = ['run/20261220/a', 'run/20261221/b', 'rate/2026122112/x', 'board/sayings-type/all', 'board/sayings-type/week/2026-W52', 'name/ada', 'player/p'];
-    const drop = ['run/20261219/c', 'rate/2026122111/y', 'board/texts-pick/week/2026-W40'];
+    const keep = [
+      'run/20261220/a',
+      'run/20261221/b',
+      'rate/2026122112/start-player/x',
+      'salt/2026122112',
+      'board/sayings-type/all',
+      'board/sayings-type/week/2026-W52',
+      'board/sayings-type/week/2026-W50',
+      'name/ada',
+      'player/p',
+      'seen/p/sayings-type',
+    ];
+    const drop = ['run/20261219/c', 'rate/2026122111/start-address/y', 'salt/2026122111', 'board/texts-pick/week/2026-W49'];
     for (const k of [...keep, ...drop]) await kv.create(k, {});
-    const counts = await cleanup(kv, new Date('2026-12-21T12:30:00Z'));
-    expect(counts).toEqual({ runs: 1, rates: 1, weeks: 1 });
+    const done = await cleanup(kv, new Date('2026-12-21T12:30:00Z'));
+    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, left: 0 });
     expect((await kv.keys('')).sort()).toEqual([...keep].sort());
-    expect(KEEP_WEEKS).toBe(8);
+    expect(KEEP_WEEKS).toBe(2);
+  });
+
+  // Review of main, AM.8: a counter made at 00:05 was kept until the next midnight.
+  it.each(['00:05', '13:59', '23:01'])('run at the hour after %s, removes that hour’s counters', async (at) => {
+    const kv = new MemoryKV();
+    const written = new Date(`2026-12-21T${at}:00Z`);
+    const hour = written.toISOString().slice(0, 13).replace(/[-T]/g, '');
+    await kv.create(`rate/${hour}/start-address/abc`, { n: 1 });
+    await kv.create(`salt/${hour}`, { v: 1, salt: 's' });
+    await cleanup(kv, new Date(written.getTime() + 3_600_000 - (written.getUTCMinutes() * 60_000)));
+    expect(await kv.keys('rate/')).toEqual([]);
+    expect(await kv.keys('salt/')).toEqual([]);
+  });
+
+  it(`deletes ${BATCH} at a time, counters first, and stops at the time budget, saying how many are left`, async () => {
+    const kv = new MemoryKV();
+    for (let i = 0; i < 3_000; i++) await kv.create(`run/20261201/r${i}`, {});
+    for (let i = 0; i < 60; i++) await kv.create(`rate/2026122100/start-player/p${i}`, {});
+    let inFlight = 0;
+    let most = 0;
+    const deleted: string[] = [];
+    const watched: KV = {
+      get: (k) => kv.get(k),
+      create: (k, v) => kv.create(k, v),
+      replace: (k, v, e) => kv.replace(k, v, e),
+      keys: (p) => kv.keys(p),
+      async delete(k) {
+        inFlight++;
+        most = Math.max(most, inFlight);
+        await new Promise((r) => setTimeout(r, 0));
+        deleted.push(k);
+        inFlight--;
+        return kv.delete(k);
+      },
+    };
+    // A fake clock: each batch "takes" a second.
+    let batches = 0;
+    const done = await cleanup(watched, new Date('2026-12-21T12:00:00Z'), () => (batches = Math.ceil(deleted.length / BATCH)) * 1_000);
+    expect(most).toBe(BATCH);
+    // The counters went first.
+    expect(deleted.slice(0, 60).every((k) => k.startsWith('rate/'))).toBe(true);
+    expect(done.rates).toBe(60);
+    expect(batches * 1_000).toBeGreaterThan(BUDGET_MS);
+    expect(done.runs + done.left).toBe(3_000);
+    expect(done.left).toBeGreaterThan(0);
+    expect(await kv.keys('run/')).toHaveLength(done.left);
   });
 });
+

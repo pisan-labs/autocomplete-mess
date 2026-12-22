@@ -943,6 +943,7 @@ describe('my data', () => {
       best: { 'sayings-type': 2 },
       createdAt: '2026-12-21T12:00:00.000Z',
       updatedAt: '2026-12-21T12:00:00.000Z',
+      playedAt: '2026-12-21T12:00:00.000Z',
       shown: { 'sayings-type': ['s1', 's2', 's3'] },
       shownAt: { 'sayings-type': '2026-12-21T12:00:00.000Z' },
       entries: [
@@ -952,7 +953,7 @@ describe('my data', () => {
       movedAt: null,
     });
     expect(await h.kv.keys('')).toEqual(before);
-    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, shown: {}, shownAt: {}, entries: [], movedAt: null });
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, playedAt: null, shown: {}, shownAt: {}, entries: [], movedAt: null });
   });
 
   it('does not merge a device into the account, as /api/me does', async () => {
@@ -1173,6 +1174,8 @@ describe('12 months after the last game, through the real API (AM.13, AM.52, AM.
     expect((await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD)).body).toMatchObject({ name: 'Ada' });
     const account = await sha256Hex(`user:${USER_ID}`);
     expect((await h.kv.get(`player/${account}`))?.value).toMatchObject({ updatedAt: '2026-12-10T12:00:00.000Z', playedAt: '2026-01-10T12:00:00.000Z' });
+    // The name the account keeps is reserved afresh, with the time of the merge (AM.60).
+    expect((await h.kv.get('name/ada'))?.value).toEqual({ v: 1, player: account, at: '2026-12-10T12:00:00.000Z' });
     expect((await h.kv.get(`seen/${account}/sayings-type`))?.value).toMatchObject({ at: '2026-01-10T12:00:00.000Z' });
     await cleanup(h.kv, new Date('2027-01-11T03:10:00Z'));
     h.clock.now = new Date('2027-01-11T03:10:00Z');
@@ -1209,5 +1212,95 @@ describe('12 months after the last game, through the real API (AM.13, AM.52, AM.
     h.clock.now = new Date('2026-12-21T13:00:00Z');
     await finishedRun(h, 1, 'texts-type');
     expect((await h.call('POST', '/api/mine', { token: TOKEN_A })).body.shownAt).toEqual({ 'sayings-type': '2026-12-21T12:00:00.000Z', 'texts-type': '2026-12-21T13:00:00.000Z' });
+  });
+});
+
+describe('the follow-ups review, round 3 (AM.58, AM.60, AM.61, AM.62)', () => {
+  const GOOD = { authorization: 'Bearer good.session.token' };
+  const account = () => sha256Hex(`user:${USER_ID}`);
+  const device = (t: string) => sha256Hex(`player:${t}`);
+
+  it('Download my data gives when the last game went on the board, which a sign-in does not move (AM.58)', async () => {
+    const h = harness();
+    h.clock.now = new Date('2026-01-10T12:00:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    h.clock.now = new Date('2026-03-06T20:30:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type'), name: 'Ada', token: TOKEN_A });
+    h.clock.now = new Date('2026-12-10T12:00:00Z');
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+    const mine = (await h.call('POST', '/api/mine', { token: TOKEN_A }, GOOD)).body;
+    expect(mine).toMatchObject({ updatedAt: '2026-12-10T12:00:00.000Z', playedAt: '2026-03-06T20:30:00.000Z' });
+  });
+
+  it('Download my data finds an entry that outlived its record (AM.58)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    await h.kv.delete(`player/${await device(TOKEN_A)}`);
+    const mine = (await h.call('POST', '/api/mine', { token: TOKEN_A })).body;
+    expect(mine.entries).toMatchObject([{ mode: 'sayings-type', period: 'all', name: 'Ada' }, { period: 'week', name: 'Ada' }]);
+  });
+
+  it('a reservation made in the last two days is kept while its holder has nothing else stored yet (AM.60)', async () => {
+    const h = harness();
+    await h.kv.create('name/ada', { v: 1, player: 'between-name-and-record', at: '2026-12-21T11:59:00.000Z' });
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A })).body.error).toBe('name-taken');
+    // Older than two days, still with nothing: free.
+    h.clock.now = new Date('2026-12-23T12:00:00Z');
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A })).status).toBe(200);
+    expect((await h.kv.get('name/ada'))?.value).toMatchObject({ player: await device(TOKEN_A), at: '2026-12-23T12:00:00.000Z' });
+  });
+
+  it('a holder with only a record of sentences shown keeps an old reservation (AM.60, AM.62)', async () => {
+    const h = harness();
+    await h.kv.create('name/ada', { v: 1, player: 'plays-but-no-record', at: '2026-01-01T00:00:00.000Z' });
+    await h.kv.create('seen/plays-but-no-record/texts-pick', { v: 1, ids: ['t2'], at: '2026-12-01T00:00:00.000Z' });
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A })).body.error).toBe('name-taken');
+  });
+
+  it('a merge keeps the later last game, whichever side it was on, for the record and the records of sentences (AM.62)', async () => {
+    for (const browserLater of [true, false]) {
+      const h = harness();
+      const early = new Date('2026-03-01T12:00:00Z');
+      const late = new Date('2026-06-01T12:00:00Z');
+      // The account, from another browser.
+      h.clock.now = browserLater ? early : late;
+      const run = (await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_B }, GOOD)).body;
+      await h.call('POST', '/api/runs/guess', { runId: run.runId, guess: answerOf((run.puzzle as { mess: string }).mess) });
+      await h.call('POST', '/api/runs/give-up', { runId: run.runId });
+      await h.call('POST', '/api/scores', { runId: run.runId, name: 'Acc', token: TOKEN_B }, GOOD);
+      // This browser, signed out.
+      h.clock.now = browserLater ? late : early;
+      await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Dev', token: TOKEN_A });
+      h.clock.now = new Date('2026-12-10T12:00:00Z');
+      await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+      const later = late.toISOString();
+      expect((await h.kv.get(`player/${await account()}`))?.value, String(browserLater)).toMatchObject({ playedAt: later });
+      expect((await h.kv.get(`seen/${await account()}/sayings-type`))?.value, String(browserLater)).toMatchObject({ at: later });
+    }
+  });
+
+  it('Forget me reads the kept boards together, not one after another (AM.61)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    const real = h.kv;
+    let inFlight = 0;
+    let most = 0;
+    h.deps.kv = {
+      ...real,
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+      get: async (k) => {
+        if (!k.startsWith('board/')) return real.get(k);
+        inFlight++;
+        most = Math.max(most, inFlight);
+        await new Promise((r) => setTimeout(r, 1));
+        inFlight--;
+        return real.get(k);
+      },
+    };
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toMatchObject({ forgotten: true, onBoard: true });
+    expect(most).toBeGreaterThanOrEqual(16);
   });
 });

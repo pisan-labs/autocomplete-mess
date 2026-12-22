@@ -288,6 +288,7 @@ describe('the game page', () => {
       name: 'Ada',
       bestStreaks: { 'Texts · Type it': 1 },
       recordMadeAt: '2026-12-21T12:00:00.000Z',
+      lastGameOnBoardAt: '2026-12-21T12:00:00.000Z',
       sentencesShown: { 'Texts · Type it': { count: 1, ids: ['t1'] } },
       boardEntries: [
         { game: 'Texts · Type it', board: 'all time', name: 'Ada', streak: 1, place: 1 },

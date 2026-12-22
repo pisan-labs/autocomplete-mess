@@ -378,27 +378,38 @@ function isRemoved(x: unknown): boolean {
 
 const NAME_REFUSED = "That name can't go on the board. Please choose another.";
 
+/** A reservation counts as abandoned only past the life of a game, so a holder between its name and its record keeps it (AM.60). */
+export const RESERVATION_GRACE_MS = 2 * 86_400_000;
+
 /**
- * Holds `name` for `player`: taken now, or theirs already. A removed name, or
- * one someone else holds, answers as a refusal instead.
+ * A reservation nobody can reach: made more than two days ago (or before
+ * reservations carried a time), by an id with no record and no record of
+ * sentences shown in any game (AM.53, AM.60).
  */
-/** An id that holds nothing: no record and no record of sentences shown in any game. */
-async function orphaned(id: string, deps: Deps): Promise<boolean> {
+async function abandoned(holder: unknown, id: string, deps: Deps): Promise<boolean> {
+  const at = holder && typeof holder === 'object' ? (holder as { at?: unknown }).at : undefined;
+  const made = typeof at === 'string' ? Date.parse(at) : NaN;
+  if (Number.isFinite(made) && deps.now().getTime() - made < RESERVATION_GRACE_MS) return false;
   const keys = [`player/${id}`, ...MODES.map((m) => seenKey(id, m))];
   return (await Promise.all(keys.map((k) => deps.kv.get(k)))).every((hit) => hit === null);
 }
 
+/**
+ * Holds `name` for `player`: taken now, or theirs already. A removed name, or
+ * one someone else holds, answers as a refusal instead.
+ */
 async function claimName(name: string, player: string, deps: Deps): Promise<'created' | 'held' | Response> {
   const slot = `name/${nameKey(name)}`;
+  const reservation = { v: 1, player, at: deps.now().toISOString() };
   for (let tries = 0; tries < 2; tries++) {
-    if (await deps.kv.create(slot, { v: 1, player })) return 'created';
+    if (await deps.kv.create(slot, reservation)) return 'created';
     const holder = await deps.kv.get(slot);
     if (!holder) continue; // freed between the two calls: try once more
     if (isRemoved(holder.value)) return fail(422, 'name-blocked', NAME_REFUSED);
     const owner = ownerOf(holder.value);
     if (owner === player) return 'held';
-    // Held by an id with no record and no record of sentences shown: nobody can reach it, so it is free (AM.53).
-    if (owner && (await orphaned(owner, deps)) && (await deps.kv.replace(slot, { v: 1, player }, holder.etag))) return 'created';
+    // Held for over two days by an id with no record and no record of sentences shown: nobody can reach it (AM.53, AM.60).
+    if (owner && (await abandoned(holder.value, owner, deps)) && (await deps.kv.replace(slot, reservation, holder.etag))) return 'created';
     break;
   }
   return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
@@ -526,7 +537,7 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
     const hit = await deps.kv.get(slot);
     if (hit && ownerOf(hit.value) === device) {
       const keeps = name !== null && nameKey(name) === nameKey(dev.name);
-      if (keeps) await deps.kv.replace(slot, { v: 1, player: account }, hit.etag);
+      if (keeps) await deps.kv.replace(slot, { v: 1, player: account, at: now }, hit.etag);
       else await deps.kv.delete(slot);
     }
   }
@@ -603,21 +614,23 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
     const at = seenAt(value);
     if (ids.length && at !== null) shownAt[mode] = new Date(at).toISOString();
   }
+  // Every kept board, together, whether or not there is a record: an entry can outlive its record (AM.54, AM.58).
   const entries: MineResult['entries'] = [];
-  if (record) {
-    for (const key of boardsKept(deps.now())) {
-      const board = (await deps.kv.get(key))?.value;
-      const mineHere = asBoard(board).entries.find((e) => e.player === player);
-      if (!mineHere) continue;
-      const [, mode, period, week] = key.split('/') as [string, Mode, 'all' | 'week', string | undefined];
-      entries.push({ mode, period, ...(week ? { week } : {}), name: mineHere.name, best: mineHere.best, at: mineHere.at, rank: rankOf(board, player) });
-    }
-  }
+  const keys = boardsKept(deps.now());
+  const boards = await Promise.all(keys.map((key) => deps.kv.get(key)));
+  keys.forEach((key, i) => {
+    const board = boards[i]?.value;
+    const mineHere = asBoard(board).entries.find((e) => e.player === player);
+    if (!mineHere) return;
+    const [, mode, period, week] = key.split('/') as [string, Mode, 'all' | 'week', string | undefined];
+    entries.push({ mode, period, ...(week ? { week } : {}), name: mineHere.name, best: mineHere.best, at: mineHere.at, rank: rankOf(board, player) });
+  });
   const out: MineResult = {
     name: record ? record.name : null,
     best: record ? record.best : {},
     createdAt: record ? record.createdAt : null,
     updatedAt: record ? record.updatedAt : null,
+    playedAt: record ? (record.playedAt ?? record.updatedAt) : null,
     shown,
     shownAt,
     entries,

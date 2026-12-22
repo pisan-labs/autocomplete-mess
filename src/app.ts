@@ -462,6 +462,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         bestStreaks: Object.fromEntries(Object.entries(mine.best).map(([m, n]) => [MODE_LABEL[m as Mode], n])),
         recordMadeAt: mine.createdAt,
         recordChangedAt: mine.updatedAt,
+        lastGameOnBoardAt: mine.playedAt ?? null,
         sentencesShown: {
           about:
             'Ids of the sentences you have been shown in each game, kept so they do not come back, and when you last played that game: the record is deleted 12 months after it. An id names a sentence in the game’s list; it is not the sentence.',

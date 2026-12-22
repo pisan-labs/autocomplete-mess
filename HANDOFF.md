@@ -401,8 +401,8 @@ retention; keep level first order".
   cleanup share (`forgetOne`, `releaseName`, `boardsKept`, `KEEP_WEEKS`,
   `RETAIN_MONTHS = 12`). A record of sentences shown carries `at`, the time
   it was last written (a start, a right answer, a merge). The hourly cleanup's
-  run at 03 UTC also deletes each record of sentences shown not written for
-  12 months, and each player whose record and records of sentences shown are
+  runs at 03 to 08 UTC (section 16) also delete each record of sentences shown
+  not written for 12 months, and each player whose record and records of sentences shown are
   all older (name, reservation and board entries with it, as Forget me). A
   record written before it carried a time is given the time of that run, so
   nothing goes early. The page's "What is stored" and the README say so.
@@ -429,7 +429,9 @@ retention; keep level first order".
   record and no record of sentences is free to claim; a player record with
   no readable time is dated by the run.
 - **AM.54:** each record is read again just before it goes, and skipped if a
-  game changed it (one round trip remains, with no conditional delete);
+  game changed it (a few round trips remain between that read and the
+  deletes, with no conditional delete: the board read and write, the name
+  read and delete, the record deletes);
   Forget me takes an id's entries, and the names on them, off the boards even
   when it finds no record.
 - **AM.55, AM.56:** a start counts sign-outs from after it has the session;
@@ -438,3 +440,21 @@ retention; keep level first order".
 - **AM.57:** tests for the eight lines no test held, two players on one board
   in one run on a store that takes time, a real game through the API to the
   run a year later, and what a merge does to the times.
+
+## 17. The follow-ups review, round 3: AM.58 to AM.62
+
+- **AM.58:** `/api/mine` gives `playedAt` (when the last game went on the
+  board: what the 12 months of the name and streaks count from), and Download
+  my data gives it as `lastGameOnBoardAt`; `/api/mine` reads every kept board,
+  together, whether or not there is a record.
+- **AM.59:** records with no time are dated a batch at a time, together.
+- **AM.60:** a name's reservation carries the time it was made; one held by an
+  id with nothing stored counts as free only when it is more than two days
+  old (one without a time counts as old), so a holder between its name and
+  its record keeps it.
+- **AM.61:** Forget me reads the kept boards together, then frees the names,
+  then removes the records of sentences together, the record last.
+- **AM.62:** tests for a merge with the later game on either side, a holder
+  with only a record of sentences, the cleanup's order of deletes, and the
+  stale texts corrected (the runs at 03 to 08 UTC, the round trips left,
+  `forgetMany`, the log line).

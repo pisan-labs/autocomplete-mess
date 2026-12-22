@@ -80,7 +80,9 @@ no head start.
 
 **Download my data** saves all of it except the games of the last two days
 and this hour's counts: your name, best streaks, when your record was made and
-changed, the sentences you have been shown (by id), each of your board
+changed and when you last put a game on the board (your name and streaks
+are deleted 12 months after that), the sentences you have been shown (by id)
+and when you last played each game, each of your board
 entries with when you set it, and when this browser's records moved to an
 account, while that note is kept (signed in, the note of the browser you
 download from; your other browsers' notes are not in the file). **Forget me** removes your

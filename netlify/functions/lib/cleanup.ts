@@ -53,9 +53,9 @@ export interface Cleaned {
   weeks: number;
   runs: number;
   notes: number;
-  /** Players not seen for RETAIN_MONTHS, removed everywhere (the day's run only). */
+  /** Players not seen for RETAIN_MONTHS, removed everywhere (the morning runs only). */
   players: number;
-  /** Records of sentences shown not written for RETAIN_MONTHS (the day's run only). */
+  /** Records of sentences shown not written for RETAIN_MONTHS (the morning runs only). */
   seen: number;
   /** Keys of batches that failed (a store too busy, say): left for the next run (AM.50). */
   failed: number;
@@ -150,27 +150,32 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
    */
   async function removePlayers(batch: readonly { key: string; hit: Versioned }[], since: number): Promise<void> {
     const candidates: { key: string; id: string; etag: string; name: string | null }[] = [];
+    const undated: string[] = [];
     for (const { key, hit } of batch) {
       const p = asPlayer(hit.value);
       if (!p) continue;
       const played = lastPlayed(p);
-      if (played === null) {
-        await update(kv, key, (cur) => {
+      if (played === null) undated.push(key);
+      else if (played < since) candidates.push({ key, id: key.slice('player/'.length), etag: hit.etag, name: p.name });
+    }
+    // Different keys, so all at once: the first runs after the release date many (AM.59).
+    await Promise.all(
+      undated.map((key) =>
+        update(kv, key, (cur) => {
           const q = asPlayer(cur);
           return q && lastPlayed(q) === null ? { ...(cur as object), playedAt: now.toISOString() } : undefined;
-        });
-        continue;
-      }
-      if (played < since) candidates.push({ key, id: key.slice('player/'.length), etag: hit.etag, name: p.name });
-    }
+        }),
+      ),
+    );
     if (!candidates.length) return;
     const seenKeys = (id: string) => MODES.map((m) => seenKey(id, m));
     const read = () => Promise.all(candidates.map((c) => Promise.all([kv.get(c.key), ...seenKeys(c.id).map((k) => kv.get(k))])));
     const first = await read();
     const leaving = candidates.filter((_, i) => first[i].slice(1).every((s) => s === null || (seenAt(s.value) ?? Infinity) < since));
     if (!leaving.length) return;
-    // Read again just before they go: a start or a score since keeps the player. One round trip is left
-    // between this read and the deletes, as the store has no conditional delete.
+    // Read again just before they go: a start or a score since keeps the player. The store has no
+    // conditional delete, so a few round trips are left between this read and the deletes (forgetMany:
+    // the board read and write, the name read and delete, then the record deletes).
     const again = await read();
     const unchanged = leaving.filter((c) => {
       const i = candidates.indexOf(c);
@@ -186,12 +191,13 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
   /** Records of sentences shown not written since `since`, each read again just before it goes; one with no time is given the run's. */
   async function removeRecords(batch: readonly { key: string; hit: Versioned }[], since: number): Promise<void> {
     const old: { key: string; etag: string }[] = [];
+    const undated: string[] = [];
     for (const { key, hit } of batch) {
       const at = seenAt(hit.value);
-      if (at === null) {
-        await update(kv, key, (cur) => (cur === null || seenAt(cur) !== null ? undefined : { ...(cur as object), at: now.toISOString() }));
-      } else if (at < since) old.push({ key, etag: hit.etag });
+      if (at === null) undated.push(key);
+      else if (at < since) old.push({ key, etag: hit.etag });
     }
+    await Promise.all(undated.map((key) => update(kv, key, (cur) => (cur === null || seenAt(cur) !== null ? undefined : { ...(cur as object), at: now.toISOString() }))));
     const again = await Promise.all(old.map((o) => kv.get(o.key)));
     const gone = old.filter((o, i) => again[i]?.etag === o.etag);
     await Promise.all(gone.map((o) => kv.delete(o.key)));

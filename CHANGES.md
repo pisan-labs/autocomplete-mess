@@ -39,3 +39,4 @@
 2026-12-22 [decision] Owner: 12 months retention for names, streaks and records of sentences shown (AM.13); keep level first order (AM.18).
 2026-12-22 [code] AM.13: records of sentences shown carry their last write; the 03 UTC cleanup deletes what has not been used for 12 months (records.ts shared with the API).
 2026-12-22 [code] Follow-ups review r2: AM.50 batch removal (one board write a batch); AM.51 times in my data; AM.52 merge keeps the last game time; AM.53-57 sweep order, re-reads, flags, tests.
+2026-12-22 [code] Follow-ups review r3: AM.58 last game on board in my data; AM.59 undated records dated together; AM.60 dated reservations; AM.61 Forget me reads boards together; AM.62 tests, texts.

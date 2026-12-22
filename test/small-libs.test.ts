@@ -235,7 +235,7 @@ describe('cleanup', () => {
   });
 
   // Review of main, AM.13: the owner's 12 months (22 December 2026).
-  describe('what has not been used for 12 months, once a day', () => {
+  describe('what has not been used for 12 months, each morning', () => {
     const DAY_RUN = new Date('2027-12-22T03:10:00Z');
     const old = '2026-12-21T03:00:00.000Z'; // a year and a day before the day's run
     const recent = '2027-11-01T00:00:00.000Z';
@@ -521,5 +521,48 @@ describe('the 12-month runs, round 3 of the follow-ups review (AM.50, AM.53, AM.
     expect(nothing).toMatchObject({ players: 0, seen: 0 });
     const allGone = await cleanup(new MemoryKV(), RUN, () => BUDGET_MS + 1);
     expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'player/', 'seen/']);
+  });
+});
+
+describe('the follow-ups review, round 3, in the cleanup (AM.59, AM.62)', () => {
+  const RUN = new Date('2027-12-22T03:10:00Z');
+
+  it('dates a batch of records with no time all at once, so the first mornings after the release stay inside the time', async () => {
+    const kv = new MemoryKV();
+    for (let i = 0; i < 60; i++) await kv.create(`seen/b${String(i).padStart(2, '0')}/sayings-type`, { v: 1, ids: ['s1'] });
+    for (let i = 0; i < 30; i++) await kv.create(`player/u${String(i).padStart(2, '0')}`, { v: 1, name: null, best: {}, createdAt: 'x', updatedAt: 'x' });
+    const inFlight = { seen: 0, player: 0 };
+    const most = { seen: 0, player: 0 };
+    const wait = () => new Promise((r) => setTimeout(r, 2));
+    const slow: KV = {
+      get: async (k) => (await wait(), kv.get(k)),
+      create: async (k, v) => (await wait(), kv.create(k, v)),
+      delete: async (k) => (await wait(), kv.delete(k)),
+      keys: async (p) => (await wait(), kv.keys(p)),
+      replace: async (k, v, e) => {
+        const kind = k.startsWith('seen/') ? 'seen' : 'player';
+        inFlight[kind]++;
+        most[kind] = Math.max(most[kind], inFlight[kind]);
+        await wait();
+        inFlight[kind]--;
+        return kv.replace(k, v, e);
+      },
+    };
+    const done = await cleanup(slow, RUN);
+    expect(done).toMatchObject({ players: 0, seen: 0, failed: 0, left: 0 });
+    for (const k of await kv.keys('seen/')) expect((await kv.get(k))?.value, k).toMatchObject({ at: RUN.toISOString() });
+    for (const k of await kv.keys('player/')) expect((await kv.get(k))?.value, k).toMatchObject({ playedAt: RUN.toISOString() });
+    expect(most).toEqual({ seen: BATCH, player: BATCH });
+  });
+
+  it('removes records of sentences before the records, so a failure part-way leaves the record for the next run', async () => {
+    const kv = new MemoryKV();
+    const OLD = '2026-12-01T00:00:00.000Z';
+    await kv.create('player/p', { v: 1, name: 'P', best: {}, createdAt: OLD, updatedAt: OLD, playedAt: OLD });
+    await kv.create('seen/p/sayings-type', { v: 1, ids: ['s1'], at: OLD });
+    const failing: KV = { ...kv, get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), keys: (p) => kv.keys(p), delete: async (k) => (k.startsWith('seen/') ? Promise.reject(new Error('down')) : kv.delete(k)) };
+    const done = await cleanup(failing, RUN);
+    expect(done.failed).toBeGreaterThan(0);
+    expect(await kv.get('player/p')).not.toBeNull();
   });
 });

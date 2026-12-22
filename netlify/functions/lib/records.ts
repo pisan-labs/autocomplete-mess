@@ -3,8 +3,9 @@
  * (cleanup.ts): the record with the name and best streaks (`player/<id>`),
  * the record of sentences shown in each game (`seen/<id>/<mode>`), the name's
  * reservation (`name/<key>`), and the board entries. `forgetOne` removes all
- * of them for one id: Forget me, Delete my account, and the cleanup when an
- * id has not played for RETAIN_MONTHS (review of main, AM.13).
+ * of them for one id (Forget me, Delete my account); `forgetMany` removes a
+ * batch of ids that have not played for RETAIN_MONTHS (the morning cleanup
+ * runs; review of main, AM.13).
  */
 import { MODES, type Mode } from '../../../src/shared/api';
 import { nameKey } from '../../../src/shared/name';
@@ -127,28 +128,31 @@ export async function forgetOne(kv: KV, id: string, now: Date): Promise<{ remove
   const names = new Set<string>();
   const held = asPlayer(record?.value)?.name;
   if (held) names.add(held);
-  let entries = false;
-  for (const key of boardsKept(now)) {
-    const r = await update(kv, key, (cur) => {
-      for (const e of asBoard(cur).entries) if (e.player === id) names.add(e.name);
-      return withoutPlayer(cur, id);
-    });
-    entries = r.written || entries;
-  }
-  for (const name of names) await releaseName(kv, name, id);
-  let removed = entries;
-  for (const mode of MODES) {
-    const key = seenKey(id, mode);
-    if (await kv.get(key)) {
+  // The boards together (different keys), then the names, then the records of sentences together (AM.61).
+  const boards = await Promise.all(
+    boardsKept(now).map((key) =>
+      update(kv, key, (cur) => {
+        for (const e of asBoard(cur).entries) if (e.player === id) names.add(e.name);
+        return withoutPlayer(cur, id);
+      }),
+    ),
+  );
+  const entries = boards.some((r) => r.written);
+  await Promise.all([...names].map((name) => releaseName(kv, name, id)));
+  const seen = await Promise.all(
+    MODES.map(async (mode) => {
+      const key = seenKey(id, mode);
+      if (!(await kv.get(key))) return false;
       await kv.delete(key);
-      removed = true;
-    }
-  }
+      return true;
+    }),
+  );
+  const removed = entries || seen.some(Boolean);
   if (record) await kv.delete(recordKey);
   return { removed: removed || !!record, onBoard: entries || !!record };
 }
 
-/** One id the day's cleanup removes: its name, and its records of sentences shown that exist. */
+/** One id the morning cleanup removes: its name, and its records of sentences shown that exist. */
 export interface Leaving {
   id: string;
   name: string | null;

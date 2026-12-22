@@ -426,7 +426,8 @@ retention; keep level first order".
   signed in, and that a removed name stays refused.
 - **AM.53:** the 12-month sweeps run at 03 to 08 UTC, players and records of
   sentences taking turns at going first; a reservation held by an id with no
-  record and no record of sentences is free to claim; a player record with
+  record and no record of sentences is free to claim after two days
+  (section 17, AM.60); a player record with
   no readable time is dated by the run.
 - **AM.54:** each record is read again just before it goes, and skipped if a
   game changed it (a few round trips remain between that read and the
@@ -458,3 +459,22 @@ retention; keep level first order".
   with only a record of sentences, the cleanup's order of deletes, and the
   stale texts corrected (the runs at 03 to 08 UTC, the round trips left,
   `forgetMany`, the log line).
+
+## 18. The follow-ups review, round 4: AM.63 to AM.67
+
+- **AM.63:** `/api/mine` gives `nameTakenAt` (the time stored in the name's
+  reservation, when the asker holds it), and Download my data gives it beside
+  `recordMadeAt`; the page's hint excepts this hour's counts, as the README
+  does.
+- **AM.64:** the morning runs read the four all-time boards and remove an
+  entry whose id has no record, once its streak was set before the 12 months
+  and every record of sentences of its id is missing or older (a score that
+  crossed a Forget me in another tab can leave one).
+- **AM.65:** a board entry alone counts as stored in Download my data's
+  message.
+- **AM.66:** Forget me frees each name once, whatever its spellings on the
+  boards.
+- **AM.67:** Forget me and the morning runs remove the board entries, then the
+  records of sentences, then the names, and the record last, so a failure
+  part-way frees no name; tests for that order, a failure part-way, a
+  reservation 47 and 49 hours old, and one that changed after it was read.

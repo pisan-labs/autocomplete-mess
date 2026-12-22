@@ -40,3 +40,4 @@
 2026-12-22 [code] AM.13: records of sentences shown carry their last write; the 03 UTC cleanup deletes what has not been used for 12 months (records.ts shared with the API).
 2026-12-22 [code] Follow-ups review r2: AM.50 batch removal (one board write a batch); AM.51 times in my data; AM.52 merge keeps the last game time; AM.53-57 sweep order, re-reads, flags, tests.
 2026-12-22 [code] Follow-ups review r3: AM.58 last game on board in my data; AM.59 undated records dated together; AM.60 dated reservations; AM.61 Forget me reads boards together; AM.62 tests, texts.
+2026-12-22 [code] Follow-ups review r4: AM.63 name time in my data; AM.64 stranded all-time entries swept; AM.65 entry counts as stored; AM.66 one release per name; AM.67 delete order, tests.

@@ -1065,3 +1065,24 @@ describe('the follow-ups review, round 2, on the page (AM.51, AM.55, AM.56, AM.5
     expect(JSON.parse(files[0]).sentencesShown['Texts · Type it']).toMatchObject({ count: 1, lastPlayedAt: '2026-12-21T12:00:00.000Z' });
   });
 });
+
+describe('the follow-ups review, round 4, on the page (AM.63, AM.65)', () => {
+  it('Download my data counts a board entry left alone as stored, and gives when the name was taken', async () => {
+    const h = harness();
+    const files: string[] = [];
+    const { local } = setup({ download: (_f, t) => void files.push(t) }, h);
+    local.setName('Ada');
+    await startGame('texts', 'type');
+    await guess(answerOf(text('mess')));
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Ada/));
+    click('export');
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    expect(JSON.parse(files[0])).toMatchObject({ nameTakenAt: '2026-12-21T12:00:00.000Z' });
+    // Only the entry is left: no record, no record of sentences.
+    for (const k of [...(await h.kv.keys('player/')), ...(await h.kv.keys('seen/'))]) await h.kv.delete(k);
+    click('export');
+    await vi.waitFor(() => expect(files).toHaveLength(2));
+    expect(JSON.parse(files[1]).boardEntries).toHaveLength(2);
+    expect(text('forget-status')).toBe('Downloaded: everything stored for you.');
+  });
+});

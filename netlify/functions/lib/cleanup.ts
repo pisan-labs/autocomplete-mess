@@ -34,7 +34,7 @@
  * removed are never removed here.
  */
 import { MODES } from '../../../src/shared/api';
-import { isoWeek } from './board';
+import { asBoard, boardKey, isoWeek } from './board';
 import { asPlayer, forgetMany, KEEP_WEEKS, lastPlayed, retainedSince, seenAt, seenKey } from './records';
 import { update, type KV, type Versioned } from './store';
 
@@ -139,8 +139,46 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
       await records();
       await players();
     }
+    await removeStranded(since);
   }
   return done;
+
+  /**
+   * An all-time entry whose id has no record: a score that crossed a Forget
+   * me in another tab can leave one (AM.64). It goes, with its name, once its
+   * streak was set before `since` and every record of sentences of its id is
+   * missing or older too.
+   */
+  async function removeStranded(since: number): Promise<void> {
+    if (elapsed() > BUDGET_MS) {
+      done.unlisted.push('board/*/all');
+      return;
+    }
+    try {
+      const boards = await Promise.all(MODES.map((m) => kv.get(boardKey(m, 'all', ''))));
+      const old = new Map<string, string>();
+      for (const b of boards) {
+        for (const e of asBoard(b?.value).entries) if (Date.parse(e.at) < since && !old.has(e.player)) old.set(e.player, e.name);
+      }
+      const ids = [...old.keys()];
+      for (let i = 0; i < ids.length; i += BATCH) {
+        if (elapsed() > BUDGET_MS) {
+          done.left += ids.length - i;
+          return;
+        }
+        const batch = ids.slice(i, i + BATCH);
+        const held = await Promise.all(batch.map((id) => Promise.all([kv.get(`player/${id}`), ...MODES.map((m) => kv.get(seenKey(id, m)))])));
+        const leaving = batch
+          .map((id, j) => ({ id, hits: held[j] }))
+          .filter(({ hits }) => hits[0] === null && hits.slice(1).every((s) => s === null || (seenAt(s.value) ?? Infinity) < since))
+          .map(({ id, hits }) => ({ id, name: old.get(id) ?? null, seen: MODES.map((m) => seenKey(id, m)).filter((_, j) => hits[j + 1] !== null) }));
+        await forgetMany(kv, leaving);
+        done.players += leaving.length;
+      }
+    } catch {
+      done.failed += 1;
+    }
+  }
 
   /**
    * Players not seen since `since`: decided for the whole batch, read again

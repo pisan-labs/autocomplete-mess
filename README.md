@@ -79,7 +79,7 @@ no head start.
 - Visits are counted without cookies by HintWise’s own analytics.
 
 **Download my data** saves all of it except the games of the last two days
-and this hour's counts: your name, best streaks, when your record was made and
+and this hour's counts: your name and when you took it, best streaks, when your record was made and
 changed and when you last put a game on the board (your name and streaks
 are deleted 12 months after that), the sentences you have been shown (by id)
 and when you last played each game, each of your board

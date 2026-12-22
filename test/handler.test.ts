@@ -944,6 +944,7 @@ describe('my data', () => {
       createdAt: '2026-12-21T12:00:00.000Z',
       updatedAt: '2026-12-21T12:00:00.000Z',
       playedAt: '2026-12-21T12:00:00.000Z',
+      nameTakenAt: '2026-12-21T12:00:00.000Z',
       shown: { 'sayings-type': ['s1', 's2', 's3'] },
       shownAt: { 'sayings-type': '2026-12-21T12:00:00.000Z' },
       entries: [
@@ -953,7 +954,7 @@ describe('my data', () => {
       movedAt: null,
     });
     expect(await h.kv.keys('')).toEqual(before);
-    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, playedAt: null, shown: {}, shownAt: {}, entries: [], movedAt: null });
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, playedAt: null, nameTakenAt: null, shown: {}, shownAt: {}, entries: [], movedAt: null });
   });
 
   it('does not merge a device into the account, as /api/me does', async () => {
@@ -1302,5 +1303,180 @@ describe('the follow-ups review, round 3 (AM.58, AM.60, AM.61, AM.62)', () => {
     };
     expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toMatchObject({ forgotten: true, onBoard: true });
     expect(most).toBeGreaterThanOrEqual(16);
+  });
+});
+
+describe('the follow-ups review, round 4 (AM.63, AM.64, AM.66, AM.67)', () => {
+  const GOOD = { authorization: 'Bearer good.session.token' };
+  const device = (t: string) => sha256Hex(`player:${t}`);
+  const allTime = async (h: ReturnType<typeof harness>) => ((await h.kv.get('board/sayings-type/all'))?.value as { entries: { player: string; name: string }[] } | undefined)?.entries ?? [];
+
+  /** A store that records the order of its writes and deletes, and can run something inside one call. */
+  function watched(h: ReturnType<typeof harness>, hook?: (op: string, key: string) => Promise<void>) {
+    const real = h.kv;
+    const ops: string[] = [];
+    h.deps.kv = {
+      get: async (k) => (await hook?.('get', k), real.get(k)),
+      create: async (k, v) => (await hook?.('create', k), ops.push(`write ${k}`), real.create(k, v)),
+      replace: async (k, v, e) => (await hook?.('replace', k), ops.push(`write ${k}`), real.replace(k, v, e)),
+      delete: async (k) => (await hook?.('delete', k), ops.push(`delete ${k}`), real.delete(k)),
+      keys: (p) => real.keys(p),
+    };
+    return ops;
+  }
+
+  it('Download my data gives when the name was taken, after a rename and after a sign-in (AM.63)', async () => {
+    const h = harness();
+    h.clock.now = new Date('2026-12-01T12:00:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Bob', token: TOKEN_A });
+    h.clock.now = new Date('2026-12-05T18:00:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type'), name: 'Ada', token: TOKEN_A });
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_A })).body.nameTakenAt).toBe('2026-12-05T18:00:00.000Z');
+    h.clock.now = new Date('2026-12-10T12:00:00Z');
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+    h.clock.now = new Date('2026-12-20T12:00:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'sayings-type', TOKEN_B), name: 'Ada', token: TOKEN_B }, GOOD);
+    await cleanup(h.kv, new Date('2026-12-21T12:10:00Z'));
+    h.clock.now = new Date('2026-12-21T12:30:00Z');
+    const mine = (await h.call('POST', '/api/mine', { token: TOKEN_A }, GOOD)).body;
+    expect(mine.movedAt).toBeNull();
+    expect(mine.nameTakenAt).toBe('2026-12-10T12:00:00.000Z');
+  });
+
+  it('an entry a score left behind a Forget me in another tab goes at the run 12 months on, and its name is free (AM.64)', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 1);
+    let armed = true;
+    let forgot: Record<string, unknown> = {};
+    watched(h, async (op, key) => {
+      // Forget me runs inside the score, after its record is written and before its board write.
+      if (armed && op === 'get' && key === 'board/sayings-type/all') {
+        armed = false;
+        forgot = (await h.call('POST', '/api/forget', { token: TOKEN_A })).body;
+      }
+    });
+    expect((await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A })).status).toBe(200);
+    expect(forgot).toMatchObject({ forgotten: true, onBoard: true });
+    h.deps.kv = h.kv;
+    const id = await device(TOKEN_A);
+    expect(await h.kv.get(`player/${id}`)).toBeNull();
+    expect((await allTime(h)).map((e) => e.player)).toEqual([id]);
+    // A year and a day later, the morning run removes it.
+    const done = await cleanup(h.kv, new Date('2027-12-22T03:10:00Z'));
+    expect(done.players).toBe(1);
+    expect(await allTime(h)).toEqual([]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+  });
+
+  it('keeps a stranded entry set within the 12 months, even with nothing behind it (AM.64)', async () => {
+    const h = harness();
+    await h.kv.create('board/sayings-type/all', { v: 1, entries: [{ player: 'x', name: 'Xa', best: 2, at: '2027-11-01T00:00:00.000Z' }] });
+    expect((await cleanup(h.kv, new Date('2027-12-22T03:10:00Z'))).players).toBe(0);
+    expect(await allTime(h)).toHaveLength(1);
+  });
+
+  it('Forget me has freed the name by the time it answers, on a store that takes time (AM.67)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    const real = h.kv;
+    const wait = () => new Promise((r) => setTimeout(r, 2));
+    h.deps.kv = {
+      get: async (k) => (await wait(), real.get(k)),
+      create: async (k, v) => (await wait(), real.create(k, v)),
+      replace: async (k, v, e) => (await wait(), real.replace(k, v, e)),
+      delete: async (k) => (await wait(), real.delete(k)),
+      keys: (p) => real.keys(p),
+    };
+    await h.call('POST', '/api/forget', { token: TOKEN_A });
+    expect(await real.get('name/ada')).toBeNull();
+  });
+
+  it('keeps a stranded entry whose id still has a recent record of sentences (AM.64)', async () => {
+    const h = harness();
+    await h.kv.create('board/sayings-type/all', { v: 1, entries: [{ player: 'x', name: 'Xa', best: 2, at: '2026-01-01T00:00:00.000Z' }] });
+    await h.kv.create('seen/x/texts-type', { v: 1, ids: ['t1'], at: '2027-12-01T00:00:00.000Z' });
+    expect((await cleanup(h.kv, new Date('2027-12-22T03:10:00Z'))).players).toBe(0);
+    expect(await allTime(h)).toHaveLength(1);
+  });
+
+  it('frees a name once, whatever its spellings on the boards, so another’s reservation taken in between stays (AM.66)', async () => {
+    const h = harness();
+    const id = await device(TOKEN_A);
+    // A case-only rename left "ADA" on a kept weekly board; the record says "Ada".
+    await h.kv.create(`player/${id}`, { v: 1, name: 'Ada', best: { 'sayings-type': 1 }, createdAt: 'x', updatedAt: 'x' });
+    await h.kv.create('name/ada', { v: 1, player: id });
+    await h.kv.create('board/sayings-type/week/2026-W51', { v: 1, entries: [{ player: id, name: 'ADA', best: 1, at: '2026-12-14T00:00:00.000Z' }] });
+    let taken: Promise<unknown> | null = null;
+    const real = h.kv;
+    h.deps.kv = {
+      get: (k) => real.get(k),
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => real.replace(k, v, e),
+      keys: (p) => real.keys(p),
+      // Someone takes the name the moment it is freed; any later delete of it comes after that.
+      delete: async (k) => {
+        if (k !== 'name/ada') return real.delete(k);
+        if (taken) {
+          await taken;
+          return real.delete(k);
+        }
+        taken = (async () => {
+          await real.delete(k);
+          await real.create('name/ada', { v: 1, player: 'someone-else' });
+        })();
+        return taken as Promise<void>;
+      },
+    };
+    await h.call('POST', '/api/forget', { token: TOKEN_A });
+    expect(((await h.kv.get('name/ada'))?.value as { player: string } | undefined)?.player).toBe('someone-else');
+  });
+
+  it('Forget me frees no name before the last board write, and a failure part-way leaves the record and the name (AM.67)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    const ops = watched(h);
+    await h.call('POST', '/api/forget', { token: TOKEN_A });
+    const lastBoard = ops.map((o) => o.startsWith('write board/')).lastIndexOf(true);
+    const firstName = ops.findIndex((o) => o.startsWith('delete name/'));
+    expect(lastBoard).toBeGreaterThanOrEqual(0);
+    expect(firstName).toBeGreaterThan(lastBoard);
+    // The name is freed before the record goes, and the record goes last.
+    expect(firstName).toBeLessThan(ops.findIndex((o) => o.startsWith('delete player/')));
+
+    const g = harness();
+    await g.call('POST', '/api/scores', { runId: await finishedRun(g, 1), name: 'Ada', token: TOKEN_A });
+    watched(g, async (op, key) => {
+      if (op === 'delete' && key.startsWith('seen/')) throw new Error('store down');
+    });
+    expect((await g.call('POST', '/api/forget', { token: TOKEN_A })).status).toBe(503);
+    expect(await g.kv.get(`player/${await device(TOKEN_A)}`)).not.toBeNull();
+    expect(await g.kv.get('name/ada')).not.toBeNull();
+  });
+
+  it('a reservation 47 hours old is kept, one 49 hours old with nothing behind it is free (AM.67)', async () => {
+    for (const [hours, free] of [
+      [47, false],
+      [49, true],
+    ] as const) {
+      const h = harness();
+      await h.kv.create('name/ada', { v: 1, player: 'nothing-behind', at: new Date(h.clock.now.getTime() - hours * 3_600_000).toISOString() });
+      const r = await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+      expect(r.status === 200, `${hours} hours`).toBe(free);
+    }
+  });
+
+  it('does not take a reservation that changed after it was read (AM.67)', async () => {
+    const h = harness();
+    await h.kv.create('name/ada', { v: 1, player: 'nothing-behind' });
+    let raced = false;
+    watched(h, async (op, key) => {
+      // The holder comes back (a claim of its own) while the reservation is being judged.
+      if (op === 'get' && key === 'player/nothing-behind' && !raced) {
+        raced = true;
+        const cur = await h.kv.get('name/ada');
+        await h.kv.replace('name/ada', { v: 1, player: 'nothing-behind', at: '2026-12-21T12:00:00.000Z' }, cur!.etag);
+      }
+    });
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A })).body.error).toBe('name-taken');
   });
 });

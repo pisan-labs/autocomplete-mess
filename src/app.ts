@@ -461,6 +461,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         name: mine.name,
         bestStreaks: Object.fromEntries(Object.entries(mine.best).map(([m, n]) => [MODE_LABEL[m as Mode], n])),
         recordMadeAt: mine.createdAt,
+        nameTakenAt: mine.nameTakenAt ?? null,
         recordChangedAt: mine.updatedAt,
         lastGameOnBoardAt: mine.playedAt ?? null,
         sentencesShown: {
@@ -486,7 +487,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
           : null,
       };
       (deps.download ?? ((f, t) => saveFile(doc, f, t)))('autocomplete-mess-my-data.json', `${JSON.stringify(data, null, 2)}\n`);
-      const stored = mine.name || Object.keys(mine.shown).length > 0 || mine.movedAt;
+      const stored = mine.name || Object.keys(mine.shown).length > 0 || mine.movedAt || mine.entries.length > 0;
       ui.forgetStatus.textContent = stored ? 'Downloaded: everything stored for you.' : 'Downloaded. Nothing is stored for you yet.';
     } catch (err) {
       ui.forgetStatus.className = 'status error';

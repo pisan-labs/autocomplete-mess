@@ -115,30 +115,31 @@ export function boardsKept(now: Date): string[] {
 
 /**
  * Removes one player id everywhere (Forget me, Delete my account): its board
- * entries first, then the names they and the record went under, so a name is
- * free only once its entry is gone; then its records of sentences shown, and
- * its record last, so a failure part-way leaves the record for a retry to
- * find. Every board is read even when no record is found: a score that
- * crossed the day's cleanup can leave an entry with no record (AM.54).
- * `onBoard` is whether it had a record or an entry.
+ * entries first, then its records of sentences shown, then the names its
+ * entries and record went under (one per name, AM.66), and its record last.
+ * So a name is free only once its entries are gone, and a failure part-way
+ * frees no name and leaves the record for a retry to find (AM.67). Every
+ * board is read even when no record is found: a score that crossed the
+ * morning cleanup runs can leave an entry with no record (AM.54). `onBoard`
+ * is whether it had a record or an entry.
  */
 export async function forgetOne(kv: KV, id: string, now: Date): Promise<{ removed: boolean; onBoard: boolean }> {
   const recordKey = `player/${id}`;
   const record = await kv.get(recordKey);
-  const names = new Set<string>();
+  // One spelling per name: two spellings of one name share its reservation, and freeing it twice could free another's (AM.66).
+  const names = new Map<string, string>();
   const held = asPlayer(record?.value)?.name;
-  if (held) names.add(held);
+  if (held) names.set(nameKey(held), held);
   // The boards together (different keys), then the names, then the records of sentences together (AM.61).
   const boards = await Promise.all(
     boardsKept(now).map((key) =>
       update(kv, key, (cur) => {
-        for (const e of asBoard(cur).entries) if (e.player === id) names.add(e.name);
+        for (const e of asBoard(cur).entries) if (e.player === id && !names.has(nameKey(e.name))) names.set(nameKey(e.name), e.name);
         return withoutPlayer(cur, id);
       }),
     ),
   );
   const entries = boards.some((r) => r.written);
-  await Promise.all([...names].map((name) => releaseName(kv, name, id)));
   const seen = await Promise.all(
     MODES.map(async (mode) => {
       const key = seenKey(id, mode);
@@ -147,6 +148,7 @@ export async function forgetOne(kv: KV, id: string, now: Date): Promise<{ remove
       return true;
     }),
   );
+  await Promise.all([...names.values()].map((name) => releaseName(kv, name, id)));
   const removed = entries || seen.some(Boolean);
   if (record) await kv.delete(recordKey);
   return { removed: removed || !!record, onBoard: entries || !!record };
@@ -162,15 +164,16 @@ export interface Leaving {
 /**
  * Removes a batch of ids that have not played for RETAIN_MONTHS (cleanup.ts),
  * together, so each all-time board is written once a batch and by one writer
- * (AM.50): their entries first, then their names, then their records of
- * sentences shown, and their records last. Weekly boards are left: an entry
+ * (AM.50): their entries first, then their records of sentences shown, then
+ * their names, and their records last, so a failure part-way frees no name
+ * and leaves each record for the next run. Weekly boards are left: an entry
  * there is from the last three weeks, and its id has played since.
  */
 export async function forgetMany(kv: KV, leaving: readonly Leaving[]): Promise<void> {
   if (!leaving.length) return;
   const ids = new Set(leaving.map((l) => l.id));
   await Promise.all(MODES.map((mode) => update(kv, boardKey(mode, 'all', ''), (cur) => withoutPlayers(cur, ids))));
-  await Promise.all(leaving.map((l) => (l.name ? releaseName(kv, l.name, l.id) : undefined)));
   await Promise.all(leaving.flatMap((l) => l.seen.map((key) => kv.delete(key))));
+  await Promise.all(leaving.map((l) => (l.name ? releaseName(kv, l.name, l.id) : undefined)));
   await Promise.all(leaving.map((l) => kv.delete(`player/${l.id}`)));
 }

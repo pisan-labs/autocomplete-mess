@@ -617,7 +617,9 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
   // Every kept board, together, whether or not there is a record: an entry can outlive its record (AM.54, AM.58).
   const entries: MineResult['entries'] = [];
   const keys = boardsKept(deps.now());
-  const boards = await Promise.all(keys.map((key) => deps.kv.get(key)));
+  // The name's reservation too: when it was taken is stored there (AM.63).
+  const [boards, slot] = await Promise.all([Promise.all(keys.map((key) => deps.kv.get(key))), record?.name ? deps.kv.get(`name/${nameKey(record.name)}`) : null]);
+  const slotAt = slot && ownerOf(slot.value) === player ? (slot.value as { at?: unknown }).at : undefined;
   keys.forEach((key, i) => {
     const board = boards[i]?.value;
     const mineHere = asBoard(board).entries.find((e) => e.player === player);
@@ -631,6 +633,7 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
     createdAt: record ? record.createdAt : null,
     updatedAt: record ? record.updatedAt : null,
     playedAt: record ? (record.playedAt ?? record.updatedAt) : null,
+    nameTakenAt: typeof slotAt === 'string' ? slotAt : null,
     shown,
     shownAt,
     entries,

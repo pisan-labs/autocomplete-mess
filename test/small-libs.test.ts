@@ -515,12 +515,12 @@ describe('the 12-month runs, round 3 of the follow-ups review (AM.50, AM.53, AM.
       const counting: KV = { ...kv, get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), delete: (k) => kv.delete(k), keys: (p) => (p === first ? listed++ : 0, kv.keys(p)) };
       // Time runs out once the first of the two has been listed.
       const done = await cleanup(counting, new Date(`2027-12-22T${hour}:10:00Z`), () => (listed > 0 ? BUDGET_MS + 1 : 0));
-      expect(done.unlisted, hour).toEqual([second]);
+      expect(done.unlisted, hour).toEqual([second, 'board/*/all']);
     }
     const nothing = await cleanup(await leavingStore(1), new Date('2027-12-22T09:10:00Z'));
     expect(nothing).toMatchObject({ players: 0, seen: 0 });
     const allGone = await cleanup(new MemoryKV(), RUN, () => BUDGET_MS + 1);
-    expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'player/', 'seen/']);
+    expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'player/', 'seen/', 'board/*/all']);
   });
 });
 
@@ -559,10 +559,30 @@ describe('the follow-ups review, round 3, in the cleanup (AM.59, AM.62)', () => 
     const kv = new MemoryKV();
     const OLD = '2026-12-01T00:00:00.000Z';
     await kv.create('player/p', { v: 1, name: 'P', best: {}, createdAt: OLD, updatedAt: OLD, playedAt: OLD });
+    await kv.create('name/p', { v: 1, player: 'p' });
     await kv.create('seen/p/sayings-type', { v: 1, ids: ['s1'], at: OLD });
     const failing: KV = { ...kv, get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), keys: (p) => kv.keys(p), delete: async (k) => (k.startsWith('seen/') ? Promise.reject(new Error('down')) : kv.delete(k)) };
     const done = await cleanup(failing, RUN);
     expect(done.failed).toBeGreaterThan(0);
     expect(await kv.get('player/p')).not.toBeNull();
+    // No name is freed before the records of sentences are gone.
+    expect(await kv.get('name/p')).not.toBeNull();
+  });
+});
+
+describe('the follow-ups review, round 4, in the cleanup (AM.67)', () => {
+  it('the morning runs free no name before the last board write', async () => {
+    const kv = new MemoryKV();
+    const OLD = '2026-12-01T00:00:00.000Z';
+    for (const id of ['a', 'b']) {
+      await kv.create(`player/${id}`, { v: 1, name: id.toUpperCase(), best: {}, createdAt: OLD, updatedAt: OLD, playedAt: OLD });
+      await kv.create(`name/${id}`, { v: 1, player: id });
+    }
+    await kv.create('board/sayings-type/all', { v: 1, entries: [{ player: 'a', name: 'A', best: 1, at: OLD }, { player: 'b', name: 'B', best: 1, at: OLD }] });
+    const ops: string[] = [];
+    const watching: KV = { get: (k) => kv.get(k), keys: (p) => kv.keys(p), create: (k, v) => (ops.push(`write ${k}`), kv.create(k, v)), replace: (k, v, e) => (ops.push(`write ${k}`), kv.replace(k, v, e)), delete: (k) => (ops.push(`delete ${k}`), kv.delete(k)) };
+    expect((await cleanup(watching, new Date('2027-12-22T03:10:00Z'))).players).toBe(2);
+    const lastBoard = ops.map((o) => o.startsWith('write board/')).lastIndexOf(true);
+    expect(ops.findIndex((o) => o.startsWith('delete name/'))).toBeGreaterThan(lastBoard);
   });
 });

@@ -491,3 +491,23 @@ retention; keep level first order".
 - **Left for a pull request after #6:** AM.68 (the sweep deletes without
   reading again), AM.70 (one old entry takes the id's newer ones too) and
   AM.71's tests.
+
+## 20. After #6: AM.68, AM.70, AM.71's tests
+
+- **AM.68:** the stranded sweep reads each id again just before it goes, as
+  the players' sweep does (AM.54): a record written since, or a record of
+  sentences written or changed since (a start), keeps the id. Tests: a score
+  and a start between the two reads. What remains is the same window the
+  players' sweep has: a score that lands inside `forgetMany`'s own writes.
+- **AM.70:** an id with no record goes only once the latest of its all-time
+  entries, across the four boards, is older than 12 months; an entry whose
+  time cannot be read counts as set now.
+- **AM.71:** tests for the five reverts round 5 found passing: `forgetMany`
+  frees the names before it deletes the records; an undated record of
+  sentences keeps a stranded id; the stranded sweep frees the name and
+  deletes the records of sentences (round 6's test); `mine` gives no time for
+  a reservation someone else holds. The header of `cleanup.ts` names the
+  stranded sweep (point 5).
+- **Not done:** round 6's note, a cursor kept between runs so the two
+  12-month sweeps make one full pass in ceil(keys / keys per run) runs instead
+  of starting at a random place. Every key is reached either way.

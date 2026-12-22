@@ -1480,3 +1480,83 @@ describe('the follow-ups review, round 4 (AM.63, AM.64, AM.66, AM.67)', () => {
     expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A })).body.error).toBe('name-taken');
   });
 });
+
+describe('the follow-ups after #6: the stranded sweep and my data (AM.68, AM.71)', () => {
+  const device = (t: string) => sha256Hex(`player:${t}`);
+
+  it('a stranded id that scores while the morning run reads it keeps its new record, entry and name (AM.68)', async () => {
+    const h = harness();
+    const id = await device(TOKEN_A);
+    // A Forget me that crossed a score left this entry with no record, 18 months ago.
+    await h.kv.create('board/sayings-type/all', { v: 1, entries: [{ player: id, name: 'Ada', best: 2, at: '2026-06-01T00:00:00.000Z' }] });
+    h.clock.now = new Date('2027-12-22T03:05:00Z');
+    const runId = await finishedRun(h, 1, 'texts-type');
+    // As if the run read this before the game began.
+    await h.kv.delete(`seen/${id}/texts-type`);
+    const real = h.kv;
+    let armed = true;
+    let scored = 0;
+    const racing: KV = {
+      get: async (k) => {
+        const hit = await real.get(k);
+        // The score lands after the run's first read of the id and before it would go.
+        if (armed && k === `seen/${id}/texts-type`) {
+          armed = false;
+          scored = (await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A })).status;
+        }
+        return hit;
+      },
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+    };
+    const done = await cleanup(racing, new Date('2027-12-22T03:10:00Z'));
+    expect(scored).toBe(200);
+    expect(done.players).toBe(0);
+    expect(await real.get(`player/${id}`)).not.toBeNull();
+    expect(((await real.get('name/ada'))?.value as { player: string }).player).toBe(id);
+    expect(((await real.get('board/texts-type/all'))?.value as { entries: { player: string }[] }).entries.map((e) => e.player)).toEqual([id]);
+  });
+
+  it('a stranded id that starts a game while the morning run reads it is kept (AM.68)', async () => {
+    const h = harness();
+    const id = await device(TOKEN_A);
+    await h.kv.create('board/sayings-type/all', { v: 1, entries: [{ player: id, name: 'Ada', best: 2, at: '2026-06-01T00:00:00.000Z' }] });
+    h.clock.now = new Date('2027-12-22T03:05:00Z');
+    const real = h.kv;
+    let armed = true;
+    let started = 0;
+    const racing: KV = {
+      get: async (k) => {
+        const hit = await real.get(k);
+        // A start, with no score yet, between the run's first read of the id and the second.
+        if (armed && k === `seen/${id}/texts-type`) {
+          armed = false;
+          started = (await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A })).status;
+        }
+        return hit;
+      },
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+    };
+    const done = await cleanup(racing, new Date('2027-12-22T03:10:00Z'));
+    expect(started).toBe(201);
+    expect(await real.get(`player/${id}`)).toBeNull();
+    expect(done.players).toBe(0);
+    expect(((await real.get('board/sayings-type/all'))?.value as { entries: unknown[] }).entries).toHaveLength(1);
+  });
+
+  it('Download my data gives no time for a name whose reservation someone else now holds (AM.71)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    // A Forget me that failed at the record's delete, then someone else took the name.
+    const slot = await h.kv.get('name/ada');
+    await h.kv.replace('name/ada', { v: 1, player: 'someone-else', at: '2026-12-21T13:00:00.000Z' }, slot!.etag);
+    const mine = (await h.call('POST', '/api/mine', { token: TOKEN_A })).body;
+    expect(mine.name).toBe('Ada');
+    expect(mine.nameTakenAt).toBeNull();
+  });
+});

@@ -870,6 +870,8 @@ describe('sign-in review of the follow-ups, round 1 (AM.45, AM.46, AM.47, AM.48)
     await vi.waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).not.toBe(old);
     expect(sent[0]).toBe(local.token());
+    // And the game starts: the sign-out at opening came before the start was sent (AM.55).
+    await vi.waitFor(() => expect(visible('play')).toBe(true));
   });
 
   it('AM.48: a signed-in score alone marks the browser merged, and the next sign-out then starts afresh', async () => {
@@ -935,5 +937,130 @@ describe('sign-in review of the follow-ups, round 1 (AM.45, AM.46, AM.47, AM.48)
     click('forget-yes');
     await vi.waitFor(() => expect(text('forget-status')).toMatch(/^Done\./));
     expect(text('forget-status')).toContain('If you played signed in, sign in and choose Forget me again.');
+  });
+});
+
+describe('the follow-ups review, round 2, on the page (AM.51, AM.55, AM.56, AM.57)', () => {
+  const GOOD = 'good.session.token';
+
+  /** An Api call that rejects only when the test says so, after it was sent. */
+  function failingLater<K extends 'start' | 'giveUp' | 'score' | 'me'>(_key: K) {
+    let fail: ((e: Error) => void) | null = null;
+    const call = (() => new Promise((_r, reject) => (fail = reject))) as unknown as Api[K];
+    return { call, fail: (e: Error) => fail?.(e), sent: () => fail !== null };
+  }
+
+  it('an error that answers a start, a guess or a score after a sign-out is not shown, and the name form does not come back', async () => {
+    for (const key of ['start', 'giveUp', 'score'] as const) {
+      const h = harness();
+      const real = routed(h);
+      const late = failingLater(key);
+      let session: string | null = GOOD;
+      const { app } = setup({ api: { ...real, [key]: late.call }, session: async () => session }, h);
+      await app.signedInChanged(true);
+      if (key !== 'start') {
+        await startGame('sayings', 'type');
+        await guess(answerOf(text('mess')));
+      }
+      if (key === 'start') submit('setup-form');
+      if (key === 'giveUp') click('give-up');
+      if (key === 'score') {
+        click('give-up');
+        await vi.waitFor(() => expect(visible('name-form')).toBe(true));
+        $<HTMLInputElement>('name').value = 'Person A';
+        submit('name-form');
+      }
+      await vi.waitFor(() => expect(late.sent()).toBe(true));
+      session = null;
+      await app.signedInChanged(false);
+      late.fail(new ApiError(409, 'name-taken', 'Someone else has that name. Please choose another.'));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(visible('setup'), key).toBe(true);
+      expect(text('setup-error'), key).toBe('');
+      expect(text('feedback'), key).toBe('');
+      expect(visible('name-form'), key).toBe(false);
+      expect($<HTMLInputElement>('name').value, key).toBe('');
+    }
+  });
+
+  it('a finished game whose name check straddles a sign-out sends nothing', async () => {
+    const h = harness();
+    const real = routed(h);
+    let release: (() => void) | null = null;
+    let session: string | null = GOOD;
+    let meCalls = 0;
+    const scores: string[] = [];
+    const { app, local } = setup(
+      {
+        api: {
+          ...real,
+          // The merge fails at sign-in; the try made when the game ends is held until the test releases it.
+          me: async (who) => {
+            if (++meCalls <= 3) throw new ApiError(503, 'auth-unavailable', 'down');
+            await new Promise<void>((r) => (release = r));
+            return real.me(who);
+          },
+          score: (id, name, who) => (scores.push(name), real.score(id, name, who)),
+        },
+        session: async () => session,
+        wait: async () => {},
+      },
+      h,
+    );
+    local.setName('Saved');
+    await app.signedInChanged(true);
+    expect(local.name()).toBe('Saved');
+    await startGame('sayings', 'type');
+    await guess(answerOf(text('mess')));
+    click('give-up');
+    await vi.waitFor(() => expect(release).not.toBeNull());
+    session = null;
+    await app.signedInChanged(false);
+    release!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(scores).toEqual([]);
+    expect(visible('name-form')).toBe(false);
+  });
+
+  it('a start or a score sent without a session clears the flag when it is sent, not when it is answered (AM.56)', async () => {
+    const h = harness();
+    const real = routed(h);
+    let session: string | null = GOOD;
+    const start = failingLater('start');
+    const { app, local } = setup({ api: { ...real, start: start.call }, session: async () => session }, h);
+    await app.signedInChanged(true);
+    expect(local.merged()).toBe(true);
+    session = null;
+    submit('setup-form');
+    await vi.waitFor(() => expect(start.sent()).toBe(true));
+    expect(local.merged()).toBe(false);
+
+    const g = harness();
+    const realG = routed(g);
+    const score = failingLater('score');
+    let s2: string | null = null;
+    const two = setup({ api: { ...realG, score: score.call }, session: async () => s2 }, g);
+    await startGame('sayings', 'type');
+    await guess(answerOf(text('mess')));
+    s2 = GOOD;
+    await two.app.signedInChanged(true);
+    expect(two.local.merged()).toBe(true);
+    s2 = null;
+    click('give-up');
+    await vi.waitFor(() => expect(visible('name-form')).toBe(true));
+    $<HTMLInputElement>('name').value = 'Lost Answer';
+    submit('name-form');
+    await vi.waitFor(() => expect(score.sent()).toBe(true));
+    expect(two.local.merged()).toBe(false);
+  });
+
+  it('Download my data says when each game was last played (AM.51)', async () => {
+    const files: string[] = [];
+    setup({ download: (_f, t) => void files.push(t) });
+    await startGame('texts', 'type');
+    await guess(answerOf(text('mess')));
+    click('export');
+    await vi.waitFor(() => expect(files).toHaveLength(1));
+    expect(JSON.parse(files[0]).sentencesShown['Texts · Type it']).toMatchObject({ count: 1, lastPlayedAt: '2026-12-21T12:00:00.000Z' });
   });
 });

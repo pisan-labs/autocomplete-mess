@@ -120,6 +120,8 @@ export interface MineResult extends MeResult {
   updatedAt: string | null;
   /** The ids of the sentences shown in each game, in the record that keeps them from coming back. */
   shown: Partial<Record<Mode, string[]>>;
+  /** When each game's record was last written (UTC, ISO 8601): its 12 months count from then (AM.51). */
+  shownAt: Partial<Record<Mode, string>>;
   /** Each board entry: where, the place among the top shown (or null), and when the streak was set. */
   entries: { mode: Mode; period: Period; week?: string; name: string; best: number; at: string; rank: number | null }[];
   /** When this browser's records moved to a HintWise account (UTC, ISO 8601), while that note is kept (two days at most), else null. */

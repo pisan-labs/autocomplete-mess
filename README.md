@@ -50,8 +50,11 @@ no head start.
   new ones.
 - **How long:** your name, best streaks, board entries and the record of
   sentences you have been shown are deleted 12 months after you last played
-  (checked once a day), and the record for one game 12 months after you last
-  played that game.
+  (checked each morning, UTC), and the record for one game 12 months after
+  you last played that game. The 12 months are counted for each browser, or
+  for your account once you sign in; signing in alone does not restart them
+  (the later of the browser's and the account's last game counts). A name
+  the site's owner removed stays refused, so that one reservation is kept.
 - **When you sign in,** what this browser held moves to your account, and a
   note of that move (this browser's code and your account's id, both
   scrambled, and when) is kept for two days at most, so a game open at that

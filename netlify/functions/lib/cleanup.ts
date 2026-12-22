@@ -16,14 +16,16 @@
  *    goes. Each run starts reading at a random place in the list, so when
  *    there are more notes than one run can read, every note is still reached
  *    within a few runs (AM.49);
- * 5. once a day (the run at RETENTION_HOUR, UTC), what has not been used for
+ * 5. in the runs at RETENTION_HOURS (UTC), what has not been used for
  *    RETAIN_MONTHS (owner, 22 December 2026: 12 months; review of main,
  *    AM.13): each record of sentences shown last written before then, and
- *    each player whose record and records of sentences shown are all older,
- *    with their name, its reservation and their board entries (records.ts,
- *    forgetOne). A record of sentences shown written before it carried a time
- *    is given the time of the run, so nothing goes early. These are read from
- *    a random place in the list too.
+ *    each player who last played before then (their record's playedAt, and
+ *    every record of sentences shown older too), with their name, its
+ *    reservation and their entries on the all-time boards, a batch at a time
+ *    (records.ts, forgetMany; AM.50). A record without a readable time is
+ *    given the time of the run, so nothing goes early. Each is read again
+ *    just before it goes. These are read from a random place in the list
+ *    too, and the two kinds take turns at going first (AM.53).
  *
  * Deletes go BATCH at a time, and the work stops at BUDGET_MS, well inside
  * Netlify's 30 seconds for a scheduled function: no listing starts after it
@@ -33,14 +35,18 @@
  */
 import { MODES } from '../../../src/shared/api';
 import { isoWeek } from './board';
-import { asPlayer, forgetOne, KEEP_WEEKS, retainedSince, seenAt, seenKey } from './records';
-import { update, type KV } from './store';
+import { asPlayer, forgetMany, KEEP_WEEKS, lastPlayed, retainedSince, seenAt, seenKey } from './records';
+import { update, type KV, type Versioned } from './store';
 
 export { KEEP_WEEKS, RETAIN_MONTHS } from './records';
 export const BATCH = 25;
 export const BUDGET_MS = 20_000;
-/** The hour (UTC) of the day's run that also deletes what has not been used for RETAIN_MONTHS. */
-export const RETENTION_HOUR = 3;
+/**
+ * The hours (UTC) whose runs also delete what has not been used for
+ * RETAIN_MONTHS: six a day, so a store too big for one run is still read
+ * through within days (AM.53).
+ */
+export const RETENTION_HOURS: readonly number[] = [3, 4, 5, 6, 7, 8];
 
 export interface Cleaned {
   rates: number;
@@ -51,6 +57,8 @@ export interface Cleaned {
   players: number;
   /** Records of sentences shown not written for RETAIN_MONTHS (the day's run only). */
   seen: number;
+  /** Keys of batches that failed (a store too busy, say): left for the next run (AM.50). */
+  failed: number;
   /** Old keys not reached before the time ran out (notes: those not yet read). */
   left: number;
   /** Prefixes not even listed before the time ran out. */
@@ -78,7 +86,7 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
   const hour = now.toISOString().slice(0, 13).replace(/[-T]/g, '');
   const yesterday = day(new Date(now.getTime() - 86_400_000));
   const oldestWeek = isoWeek(new Date(now.getTime() - KEEP_WEEKS * 7 * 86_400_000));
-  const done: Cleaned = { rates: 0, weeks: 0, runs: 0, notes: 0, players: 0, seen: 0, left: 0, unlisted: [] };
+  const done: Cleaned = { rates: 0, weeks: 0, runs: 0, notes: 0, players: 0, seen: 0, failed: 0, left: 0, unlisted: [] };
 
   /** `old` decides from the key alone, or, given `byValue`, from the value read in batches. */
   async function sweep(prefix: string, old: (key: string) => boolean, field: 'rates' | 'weeks' | 'runs' | 'notes', byValue?: (value: unknown) => boolean): Promise<void> {
@@ -119,37 +127,83 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
     const written = noteDay(v);
     return written === null || written < yesterday;
   });
-  if (now.getUTCHours() === RETENTION_HOUR) {
+  if (RETENTION_HOURS.includes(now.getUTCHours())) {
     const since = retainedSince(now);
-    // player/<id>: gone with everything else of that id, when neither it nor any record of sentences shown is newer.
-    await visit('player/', 'players', async (key, value) => {
-      const id = key.slice('player/'.length);
-      const updated = Date.parse(asPlayer(value)?.updatedAt ?? '');
-      if (!Number.isFinite(updated) || updated >= since) return false;
-      for (const mode of MODES) {
-        const s = await kv.get(seenKey(id, mode));
-        if (s && (seenAt(s.value) ?? Infinity) >= since) return false;
-      }
-      await forgetOne(kv, id, now);
-      return true;
-    });
-    // seen/<id>/<mode>: { v, ids, at }
-    await visit('seen/', 'seen', async (key, value) => {
-      const at = seenAt(value);
-      if (at === null) {
-        // Written before records carried a time: counted from now.
-        await update(kv, key, (cur) => (cur === null || seenAt(cur) !== null ? undefined : { ...(cur as object), at: now.toISOString() }));
-        return false;
-      }
-      if (at >= since) return false;
-      await kv.delete(key);
-      return true;
-    });
+    // Neither kind waits behind the other every day: the order turns over each hour (AM.53).
+    const players = () => visit('player/', (batch) => removePlayers(batch, since));
+    const records = () => visit('seen/', (batch) => removeRecords(batch, since));
+    if (now.getUTCHours() % 2 === 1) {
+      await players();
+      await records();
+    } else {
+      await records();
+      await players();
+    }
   }
   return done;
 
-  /** Reads every key under `prefix` in batches, from a random place on, and lets `act` remove it (true) or keep it. */
-  async function visit(prefix: string, field: 'players' | 'seen', act: (key: string, value: unknown) => Promise<boolean>): Promise<void> {
+  /**
+   * Players not seen since `since`: decided for the whole batch, read again
+   * just before they go (a game in between keeps its player), then removed
+   * together (records.ts, forgetMany: one write per all-time board, AM.50).
+   * A record with no readable time is given the run's.
+   */
+  async function removePlayers(batch: readonly { key: string; hit: Versioned }[], since: number): Promise<void> {
+    const candidates: { key: string; id: string; etag: string; name: string | null }[] = [];
+    for (const { key, hit } of batch) {
+      const p = asPlayer(hit.value);
+      if (!p) continue;
+      const played = lastPlayed(p);
+      if (played === null) {
+        await update(kv, key, (cur) => {
+          const q = asPlayer(cur);
+          return q && lastPlayed(q) === null ? { ...(cur as object), playedAt: now.toISOString() } : undefined;
+        });
+        continue;
+      }
+      if (played < since) candidates.push({ key, id: key.slice('player/'.length), etag: hit.etag, name: p.name });
+    }
+    if (!candidates.length) return;
+    const seenKeys = (id: string) => MODES.map((m) => seenKey(id, m));
+    const read = () => Promise.all(candidates.map((c) => Promise.all([kv.get(c.key), ...seenKeys(c.id).map((k) => kv.get(k))])));
+    const first = await read();
+    const leaving = candidates.filter((_, i) => first[i].slice(1).every((s) => s === null || (seenAt(s.value) ?? Infinity) < since));
+    if (!leaving.length) return;
+    // Read again just before they go: a start or a score since keeps the player. One round trip is left
+    // between this read and the deletes, as the store has no conditional delete.
+    const again = await read();
+    const unchanged = leaving.filter((c) => {
+      const i = candidates.indexOf(c);
+      return again[i].every((hit, j) => (hit?.etag ?? null) === (j === 0 ? c.etag : (first[i][j]?.etag ?? null)));
+    });
+    await forgetMany(
+      kv,
+      unchanged.map((c) => ({ id: c.id, name: c.name, seen: seenKeys(c.id).filter((_, j) => first[candidates.indexOf(c)][j + 1] !== null) })),
+    );
+    done.players += unchanged.length;
+  }
+
+  /** Records of sentences shown not written since `since`, each read again just before it goes; one with no time is given the run's. */
+  async function removeRecords(batch: readonly { key: string; hit: Versioned }[], since: number): Promise<void> {
+    const old: { key: string; etag: string }[] = [];
+    for (const { key, hit } of batch) {
+      const at = seenAt(hit.value);
+      if (at === null) {
+        await update(kv, key, (cur) => (cur === null || seenAt(cur) !== null ? undefined : { ...(cur as object), at: now.toISOString() }));
+      } else if (at < since) old.push({ key, etag: hit.etag });
+    }
+    const again = await Promise.all(old.map((o) => kv.get(o.key)));
+    const gone = old.filter((o, i) => again[i]?.etag === o.etag);
+    await Promise.all(gone.map((o) => kv.delete(o.key)));
+    done.seen += gone.length;
+  }
+
+  /**
+   * Reads every key under `prefix` in batches, from a random place on, and
+   * hands each batch to `act`. A batch that fails is counted as left for the
+   * next run, and the run goes on (AM.50).
+   */
+  async function visit(prefix: string, act: (batch: { key: string; hit: Versioned }[]) => Promise<void>): Promise<void> {
     if (elapsed() > BUDGET_MS) {
       done.unlisted.push(prefix);
       return;
@@ -165,9 +219,13 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
         return;
       }
       const batch = keys.slice(i, i + BATCH);
-      const values = await Promise.all(batch.map((k) => kv.get(k)));
-      const removed = await Promise.all(batch.map((k, j) => (values[j] === null ? false : act(k, values[j]!.value))));
-      done[field] += removed.filter(Boolean).length;
+      try {
+        const hits = await Promise.all(batch.map((k) => kv.get(k)));
+        await act(batch.flatMap((key, j) => (hits[j] ? [{ key, hit: hits[j]! }] : [])));
+      } catch {
+        done.left += batch.length;
+        done.failed += batch.length;
+      }
     }
   }
 }

@@ -8,7 +8,7 @@
  */
 import { MODES, type Mode } from '../../../src/shared/api';
 import { nameKey } from '../../../src/shared/name';
-import { boardKey, isoWeek, withoutPlayer } from './board';
+import { asBoard, boardKey, isoWeek, withoutPlayer, withoutPlayers } from './board';
 import { update, type KV } from './store';
 
 /** Past weekly boards kept besides this week's (only this week's is shown). */
@@ -26,7 +26,15 @@ export interface PlayerRecord {
   name: string | null;
   best: Partial<Record<Mode, number>>;
   createdAt: string;
+  /** When the record last changed (a score, a merge). */
   updatedAt: string;
+  /**
+   * When the id last finished a game that went on the board: what the 12
+   * months count from. A merge keeps the later of the two, so a sign-in alone
+   * does not restart the clock (AM.52). Records from before it was kept use
+   * updatedAt.
+   */
+  playedAt?: string;
 }
 
 export function asPlayer(x: unknown): PlayerRecord | null {
@@ -38,7 +46,29 @@ export function asPlayer(x: unknown): PlayerRecord | null {
     const n = (p.best as Record<string, unknown>)[m];
     if (typeof n === 'number') best[m] = n;
   }
-  return { v: 1, name: p.name as string | null, best, createdAt: String(p.createdAt), updatedAt: String(p.updatedAt) };
+  return {
+    v: 1,
+    name: p.name as string | null,
+    best,
+    createdAt: String(p.createdAt),
+    updatedAt: String(p.updatedAt),
+    ...(typeof p.playedAt === 'string' ? { playedAt: p.playedAt } : {}),
+  };
+}
+
+/** When the id behind this record last played (ms), or null when the record has no readable time. */
+export function lastPlayed(p: PlayerRecord): number | null {
+  const t = Date.parse(p.playedAt ?? p.updatedAt);
+  return Number.isFinite(t) ? t : null;
+}
+
+/** The later of two ISO times, either of which may be missing; null when both are. */
+export function later(a: string | undefined | null, b: string | undefined | null): string | null {
+  const ta = a ? Date.parse(a) : NaN;
+  const tb = b ? Date.parse(b) : NaN;
+  if (!Number.isFinite(ta)) return Number.isFinite(tb) ? b! : null;
+  if (!Number.isFinite(tb)) return a!;
+  return ta >= tb ? a! : b!;
 }
 
 export function ownerOf(x: unknown): string | null {
@@ -82,20 +112,31 @@ export function boardsKept(now: Date): string[] {
   return MODES.flatMap((mode) => [boardKey(mode, 'all', ''), ...[...weeks].map((w) => boardKey(mode, 'week', w))]);
 }
 
-/** Removes one player id everywhere: its name, its board entries, its record and its records of sentences shown. */
-export async function forgetOne(kv: KV, id: string, now: Date): Promise<{ removed: boolean; record: boolean }> {
+/**
+ * Removes one player id everywhere (Forget me, Delete my account): its board
+ * entries first, then the names they and the record went under, so a name is
+ * free only once its entry is gone; then its records of sentences shown, and
+ * its record last, so a failure part-way leaves the record for a retry to
+ * find. Every board is read even when no record is found: a score that
+ * crossed the day's cleanup can leave an entry with no record (AM.54).
+ * `onBoard` is whether it had a record or an entry.
+ */
+export async function forgetOne(kv: KV, id: string, now: Date): Promise<{ removed: boolean; onBoard: boolean }> {
   const recordKey = `player/${id}`;
   const record = await kv.get(recordKey);
-  const held = asPlayer(record?.value);
-  if (held?.name) await releaseName(kv, held.name, id);
-  let removed = false;
-  // A score writes the player's record before any board, so no record means no entry anywhere.
-  if (record) {
-    for (const key of boardsKept(now)) {
-      removed = (await update(kv, key, (cur) => withoutPlayer(cur, id))).written || removed;
-    }
-    await kv.delete(recordKey);
+  const names = new Set<string>();
+  const held = asPlayer(record?.value)?.name;
+  if (held) names.add(held);
+  let entries = false;
+  for (const key of boardsKept(now)) {
+    const r = await update(kv, key, (cur) => {
+      for (const e of asBoard(cur).entries) if (e.player === id) names.add(e.name);
+      return withoutPlayer(cur, id);
+    });
+    entries = r.written || entries;
   }
+  for (const name of names) await releaseName(kv, name, id);
+  let removed = entries;
   for (const mode of MODES) {
     const key = seenKey(id, mode);
     if (await kv.get(key)) {
@@ -103,5 +144,29 @@ export async function forgetOne(kv: KV, id: string, now: Date): Promise<{ remove
       removed = true;
     }
   }
-  return { removed, record: !!record };
+  if (record) await kv.delete(recordKey);
+  return { removed: removed || !!record, onBoard: entries || !!record };
+}
+
+/** One id the day's cleanup removes: its name, and its records of sentences shown that exist. */
+export interface Leaving {
+  id: string;
+  name: string | null;
+  seen: string[];
+}
+
+/**
+ * Removes a batch of ids that have not played for RETAIN_MONTHS (cleanup.ts),
+ * together, so each all-time board is written once a batch and by one writer
+ * (AM.50): their entries first, then their names, then their records of
+ * sentences shown, and their records last. Weekly boards are left: an entry
+ * there is from the last three weeks, and its id has played since.
+ */
+export async function forgetMany(kv: KV, leaving: readonly Leaving[]): Promise<void> {
+  if (!leaving.length) return;
+  const ids = new Set(leaving.map((l) => l.id));
+  await Promise.all(MODES.map((mode) => update(kv, boardKey(mode, 'all', ''), (cur) => withoutPlayers(cur, ids))));
+  await Promise.all(leaving.map((l) => (l.name ? releaseName(kv, l.name, l.id) : undefined)));
+  await Promise.all(leaving.flatMap((l) => l.seen.map((key) => kv.delete(key))));
+  await Promise.all(leaving.map((l) => kv.delete(`player/${l.id}`)));
 }

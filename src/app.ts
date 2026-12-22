@@ -219,9 +219,13 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.mess.textContent = '';
     ui.choices.replaceChildren();
     setBusy(true);
-    const asked = signOuts;
+    let asked = signOuts;
     try {
       const who = await identity();
+      // Counted from here: a page that starts afresh while the sign-in code loads still starts this game (AM.55).
+      asked = signOuts;
+      // Sent without a session, it writes under this browser's code, whether or not its answer arrives (AM.56).
+      if (!who.session) deps.local.setMerged(false);
       const r = await deps.api.start(mode, who);
       if (asked !== signOuts) return;
       // Anything written under this browser's code means the code is no longer empty: a start sent without a session
@@ -353,6 +357,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     const asked = signOuts;
     try {
       const who = await identity();
+      if (!who.session) deps.local.setMerged(false);
       const r = await deps.api.score(id, cleanName(raw), who);
       if (asked !== signOuts) return;
       // A signed-in score moves this browser's records to the account first, and the name is the account's now (AM.40).
@@ -458,8 +463,11 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         recordMadeAt: mine.createdAt,
         recordChangedAt: mine.updatedAt,
         sentencesShown: {
-          about: 'Ids of the sentences you have been shown in each game, kept so they do not come back. An id names a sentence in the game’s list; it is not the sentence.',
-          ...Object.fromEntries(Object.entries(mine.shown).map(([m, ids]) => [MODE_LABEL[m as Mode], { count: ids.length, ids }])),
+          about:
+            'Ids of the sentences you have been shown in each game, kept so they do not come back, and when you last played that game: the record is deleted 12 months after it. An id names a sentence in the game’s list; it is not the sentence.',
+          ...Object.fromEntries(
+            Object.entries(mine.shown).map(([m, ids]) => [MODE_LABEL[m as Mode], { count: ids.length, ids, lastPlayedAt: mine.shownAt?.[m as Mode] ?? null }]),
+          ),
         },
         boardEntries: mine.entries.map((e) => ({
           game: MODE_LABEL[e.mode],

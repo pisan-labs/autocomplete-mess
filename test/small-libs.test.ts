@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { bearerToken, supabaseUser } from '../netlify/functions/lib/auth';
 import { isBlockedName } from '../netlify/functions/lib/blocklist';
-import { BATCH, BUDGET_MS, cleanup, KEEP_WEEKS, RETAIN_MONTHS, RETENTION_HOUR } from '../netlify/functions/lib/cleanup';
+import { BATCH, BUDGET_MS, cleanup, KEEP_WEEKS, RETAIN_MONTHS, RETENTION_HOURS } from '../netlify/functions/lib/cleanup';
 import { isToken, newRunId, randomId, runKey, sha256Hex } from '../netlify/functions/lib/ids';
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { isMode, modeOf, MODES, splitMode, deckOfMode } from '../src/shared/api';
@@ -166,7 +166,7 @@ describe('cleanup', () => {
     const drop = ['run/20261219/c', 'rate/2026122111/start-address/y', 'salt/2026122111', 'board/texts-pick/week/2026-W49'];
     for (const k of [...keep, ...drop]) await kv.create(k, {});
     const done = await cleanup(kv, new Date('2026-12-21T12:30:00Z'));
-    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, notes: 0, players: 0, seen: 0, left: 0, unlisted: [] });
+    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, notes: 0, players: 0, seen: 0, failed: 0, left: 0, unlisted: [] });
     expect((await kv.keys('')).sort()).toEqual([...keep].sort());
     expect(KEEP_WEEKS).toBe(2);
   });
@@ -300,10 +300,10 @@ describe('cleanup', () => {
       const kv = await stored({ 'player/near': player('Near', inside), 'seen/near/sayings-type': { v: 1, ids: ['s1'], at: inside } });
       expect(await cleanup(kv, DAY_RUN)).toMatchObject({ players: 0, seen: 0 });
       const later = await stored({ 'player/gone': player('Gone', old), 'seen/x/sayings-type': { v: 1, ids: ['s1'], at: old } });
-      expect(await cleanup(later, new Date('2027-12-22T04:10:00Z'))).toMatchObject({ players: 0, seen: 0 });
+      expect(await cleanup(later, new Date('2027-12-22T10:10:00Z'))).toMatchObject({ players: 0, seen: 0 });
       expect(await later.get('player/gone')).not.toBeNull();
       expect(RETAIN_MONTHS).toBe(12);
-      expect(RETENTION_HOUR).toBe(3);
+      expect(RETENTION_HOURS).toEqual([3, 4, 5, 6, 7, 8]);
     });
 
     it('reads players and records in batches, from a random place, inside the time budget', async () => {
@@ -369,3 +369,157 @@ describe('cleanup', () => {
   });
 });
 
+
+describe('the 12-month runs, round 3 of the follow-ups review (AM.50, AM.53, AM.54, AM.57)', () => {
+  const RUN = new Date('2027-12-22T03:10:00Z');
+  const OLD = '2026-12-21T03:00:00.000Z';
+  const RECENT = '2027-11-01T00:00:00.000Z';
+  const player = (name: string | null, playedAt: string | undefined, updatedAt = playedAt ?? OLD) => ({
+    v: 1,
+    name,
+    best: { 'sayings-type': 3 },
+    createdAt: OLD,
+    updatedAt,
+    ...(playedAt ? { playedAt } : {}),
+  });
+
+  /** Players p00.. on the all-time board, each with a name and a record of sentences shown. */
+  async function leavingStore(n: number, playedAt = OLD) {
+    const kv = new MemoryKV();
+    const entries = [];
+    for (let i = 0; i < n; i++) {
+      const id = `p${String(i).padStart(2, '0')}`;
+      await kv.create(`player/${id}`, player(`Name ${id}`, playedAt));
+      await kv.create(`name/name${id}`, { v: 1, player: id });
+      await kv.create(`seen/${id}/sayings-type`, { v: 1, ids: ['s1'], at: playedAt });
+      entries.push({ player: id, name: `Name ${id}`, best: 3, at: playedAt });
+    }
+    await kv.create('board/sayings-type/all', { v: 1, entries });
+    return kv;
+  }
+
+  /** A store whose every call waits a few milliseconds, as a real one does. */
+  function slow(kv: KV, writes: string[] = []): KV {
+    const wait = () => new Promise((r) => setTimeout(r, 1 + Math.floor(Math.random() * 4)));
+    return {
+      get: async (k) => (await wait(), kv.get(k)),
+      create: async (k, v) => (await wait(), writes.push(k), kv.create(k, v)),
+      replace: async (k, v, e) => (await wait(), writes.push(k), kv.replace(k, v, e)),
+      delete: async (k) => (await wait(), kv.delete(k)),
+      keys: async (p) => (await wait(), kv.keys(p)),
+    };
+  }
+
+  it('removes many players from one board in one run, with one write to that board a batch, on a store that takes time', async () => {
+    const kv = await leavingStore(30);
+    const writes: string[] = [];
+    const done = await cleanup(slow(kv, writes), RUN, undefined, () => 0);
+    expect(done).toMatchObject({ players: 30, failed: 0 });
+    expect(writes.filter((k) => k === 'board/sayings-type/all')).toHaveLength(2); // two batches: 25 and 5
+    expect(await kv.keys('player/')).toEqual([]);
+    expect(await kv.keys('name/')).toEqual([]);
+    expect(await kv.keys('seen/')).toEqual([]);
+    expect(((await kv.get('board/sayings-type/all'))?.value as { entries: unknown[] }).entries).toEqual([]);
+  });
+
+  it('counts a batch that fails as left, and goes on to the records of sentences', async () => {
+    const kv = await leavingStore(3);
+    await kv.create('seen/browser/texts-type', { v: 1, ids: ['t1'], at: OLD });
+    const failing: KV = { ...kv, get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), keys: (p) => kv.keys(p), delete: (k) => kv.delete(k), replace: async (k, v, e) => (k.startsWith('board/') ? Promise.reject(new Error('busy')) : kv.replace(k, v, e)) };
+    const done = await cleanup(failing, RUN);
+    expect(done.failed).toBe(3);
+    expect(done.left).toBeGreaterThanOrEqual(3);
+    // Their names are still theirs: nothing was freed before the boards.
+    expect(await kv.keys('name/')).toHaveLength(3);
+    expect(await kv.get('seen/browser/texts-type')).toBeNull();
+  });
+
+  it('counts from the last game, not the last change: a merge alone keeps the old time', async () => {
+    const kv = new MemoryKV();
+    await kv.create('player/merged', player('Merged', OLD, RECENT));
+    await kv.create('player/played', player('Played', RECENT));
+    expect((await cleanup(kv, RUN)).players).toBe(1);
+    expect(await kv.get('player/merged')).toBeNull();
+    expect(await kv.get('player/played')).not.toBeNull();
+  });
+
+  it('keeps a player a day inside 12 months and removes one a day past them, by the record alone', async () => {
+    const kv = new MemoryKV();
+    await kv.create('player/eleven', player('Eleven', '2026-12-23T03:10:00.000Z'));
+    await kv.create('player/twelve', player('Twelve', '2026-12-21T03:10:00.000Z'));
+    expect((await cleanup(kv, RUN)).players).toBe(1);
+    expect(await kv.get('player/eleven')).not.toBeNull();
+    expect(await kv.get('player/twelve')).toBeNull();
+  });
+
+  it('dates a player record with no readable time, and keeps it', async () => {
+    const kv = new MemoryKV();
+    await kv.create('player/undated', { v: 1, name: 'Undated', best: {}, createdAt: 'x', updatedAt: 'not a time' });
+    expect((await cleanup(kv, RUN)).players).toBe(0);
+    expect((await kv.get('player/undated'))?.value).toMatchObject({ playedAt: RUN.toISOString() });
+  });
+
+  it('keeps a player whose record or record of sentences changed between the two reads', async () => {
+    for (const changed of ['player/p00', 'seen/p00/sayings-type']) {
+      const kv = await leavingStore(1);
+      let reads = 0;
+      const racing: KV = {
+        ...kv,
+        create: (k, v) => kv.create(k, v),
+        replace: (k, v, e) => kv.replace(k, v, e),
+        delete: (k) => kv.delete(k),
+        keys: (p) => kv.keys(p),
+        get: async (k) => {
+          // A game writes between the decision and the second read.
+          if (k === changed && ++reads === 2) {
+            const cur = await kv.get(k);
+            await kv.replace(k, { ...(cur!.value as object), at: RECENT, playedAt: RECENT }, cur!.etag);
+          }
+          return kv.get(k);
+        },
+      };
+      expect((await cleanup(racing, RUN)).players, changed).toBe(0);
+      expect(await kv.get('player/p00'), changed).not.toBeNull();
+    }
+  });
+
+  it('keeps a record of sentences written between the two reads', async () => {
+    const kv = new MemoryKV();
+    await kv.create('seen/x/sayings-type', { v: 1, ids: ['s1'], at: OLD });
+    let reads = 0;
+    const racing: KV = {
+      ...kv,
+      create: (k, v) => kv.create(k, v),
+      replace: (k, v, e) => kv.replace(k, v, e),
+      delete: (k) => kv.delete(k),
+      keys: (p) => kv.keys(p),
+      get: async (k) => {
+        if (++reads === 2) {
+          const cur = await kv.get(k);
+          await kv.replace(k, { v: 1, ids: ['s1', 's2'], at: RECENT }, cur!.etag);
+        }
+        return kv.get(k);
+      },
+    };
+    expect((await cleanup(racing, RUN)).seen).toBe(0);
+    expect(await kv.get('seen/x/sayings-type')).not.toBeNull();
+  });
+
+  it('runs at six morning hours, the two kinds taking turns at going first, and names what time left unlisted', async () => {
+    for (const [hour, first, second] of [
+      ['03', 'player/', 'seen/'],
+      ['04', 'seen/', 'player/'],
+    ] as const) {
+      const kv = await leavingStore(1);
+      let listed = 0;
+      const counting: KV = { ...kv, get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), delete: (k) => kv.delete(k), keys: (p) => (p === first ? listed++ : 0, kv.keys(p)) };
+      // Time runs out once the first of the two has been listed.
+      const done = await cleanup(counting, new Date(`2027-12-22T${hour}:10:00Z`), () => (listed > 0 ? BUDGET_MS + 1 : 0));
+      expect(done.unlisted, hour).toEqual([second]);
+    }
+    const nothing = await cleanup(await leavingStore(1), new Date('2027-12-22T09:10:00Z'));
+    expect(nothing).toMatchObject({ players: 0, seen: 0 });
+    const allGone = await cleanup(new MemoryKV(), RUN, () => BUDGET_MS + 1);
+    expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'player/', 'seen/']);
+  });
+});

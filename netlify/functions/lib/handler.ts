@@ -46,7 +46,7 @@ import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withS
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { addressWithin, playerWithin } from './limits';
-import { asPlayer, boardsKept, forgetOne, idsOf, ownerOf, releaseName, seenKey, type PlayerRecord } from './records';
+import { asPlayer, boardsKept, forgetOne, idsOf, later, ownerOf, releaseName, seenAt, seenKey, type PlayerRecord } from './records';
 import { update, type KV } from './store';
 
 export interface Deps {
@@ -382,6 +382,12 @@ const NAME_REFUSED = "That name can't go on the board. Please choose another.";
  * Holds `name` for `player`: taken now, or theirs already. A removed name, or
  * one someone else holds, answers as a refusal instead.
  */
+/** An id that holds nothing: no record and no record of sentences shown in any game. */
+async function orphaned(id: string, deps: Deps): Promise<boolean> {
+  const keys = [`player/${id}`, ...MODES.map((m) => seenKey(id, m))];
+  return (await Promise.all(keys.map((k) => deps.kv.get(k)))).every((hit) => hit === null);
+}
+
 async function claimName(name: string, player: string, deps: Deps): Promise<'created' | 'held' | Response> {
   const slot = `name/${nameKey(name)}`;
   for (let tries = 0; tries < 2; tries++) {
@@ -389,7 +395,10 @@ async function claimName(name: string, player: string, deps: Deps): Promise<'cre
     const holder = await deps.kv.get(slot);
     if (!holder) continue; // freed between the two calls: try once more
     if (isRemoved(holder.value)) return fail(422, 'name-blocked', NAME_REFUSED);
-    if (ownerOf(holder.value) === player) return 'held';
+    const owner = ownerOf(holder.value);
+    if (owner === player) return 'held';
+    // Held by an id with no record and no record of sentences shown: nobody can reach it, so it is free (AM.53).
+    if (owner && (await orphaned(owner, deps)) && (await deps.kv.replace(slot, { v: 1, player }, holder.etag))) return 'created';
     break;
   }
   return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
@@ -449,7 +458,7 @@ async function countScore(run: Run, player: string, name: string, deps: Deps): P
     oldName = prev ? prev.name : null;
     const best = { ...(prev ? prev.best : {}) };
     best[run.mode] = Math.max(best[run.mode] ?? 0, run.streak);
-    return { v: 1, name, best, createdAt: prev ? prev.createdAt : now, updatedAt: now };
+    return { v: 1, name, best, createdAt: prev ? prev.createdAt : now, updatedAt: now, playedAt: now };
   });
   if (oldName !== null && nameKey(oldName) !== nameKey(name)) await releaseName(deps.kv, oldName, player);
 
@@ -507,7 +516,9 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
       const a = acc?.best[m];
       if (a !== undefined) best[m] = Math.max(a, best[m] ?? 0);
     }
-    return { v: 1, name: acc?.name ?? dev.name, best, createdAt: acc?.createdAt ?? dev.createdAt, updatedAt: now };
+    // A merge changes the record but is not play: the 12 months still count from the later of the two games (AM.52).
+    const playedAt = later(acc ? (acc.playedAt ?? acc.updatedAt) : null, dev.playedAt ?? dev.updatedAt);
+    return { v: 1, name: acc?.name ?? dev.name, best, createdAt: acc?.createdAt ?? dev.createdAt, updatedAt: now, ...(playedAt ? { playedAt } : {}) };
   });
   const name = merged.written ? merged.value.name : null;
   if (dev.name) {
@@ -542,8 +553,13 @@ async function adoptSeen(device: string, account: string, deps: Deps): Promise<b
     const from = await deps.kv.get(seenKey(device, mode));
     if (!from) continue;
     const pool = poolOf(deps.puzzles, mode);
-    const at = deps.now().toISOString();
-    await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool), at }));
+    // The later of the two records' times, not the merge's: a sign-in alone does not restart the 12 months (AM.52).
+    const fromAt = (from.value as { at?: unknown } | null)?.at;
+    await update(deps.kv, seenKey(account, mode), (cur) => {
+      const curAt = (cur as { at?: unknown } | null)?.at;
+      const at = later(typeof curAt === 'string' ? curAt : null, typeof fromAt === 'string' ? fromAt : null) ?? deps.now().toISOString();
+      return { v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool), at };
+    });
     await deps.kv.delete(seenKey(device, mode));
     moved = true;
   }
@@ -579,9 +595,13 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
   const hit = await deps.kv.get(`player/${player}`);
   const record = asPlayer(hit?.value);
   const shown: MineResult['shown'] = {};
+  const shownAt: MineResult['shownAt'] = {};
   for (const mode of MODES) {
-    const ids = idsOf((await deps.kv.get(seenKey(player, mode)))?.value);
+    const value = (await deps.kv.get(seenKey(player, mode)))?.value;
+    const ids = idsOf(value);
     if (ids.length) shown[mode] = ids;
+    const at = seenAt(value);
+    if (ids.length && at !== null) shownAt[mode] = new Date(at).toISOString();
   }
   const entries: MineResult['entries'] = [];
   if (record) {
@@ -599,6 +619,7 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
     createdAt: record ? record.createdAt : null,
     updatedAt: record ? record.updatedAt : null,
     shown,
+    shownAt,
     entries,
     movedAt: browser ? (noteOf((await deps.kv.get(`moved/${browser}`))?.value)?.at ?? null) : null,
   };
@@ -628,8 +649,8 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
   let onBoard = false;
   for (const id of ids) {
     const r = await forgetOne(deps.kv, id, deps.now());
-    forgotten = forgotten || r.removed || r.record;
-    onBoard = onBoard || r.record;
+    forgotten = forgotten || r.removed;
+    onBoard = onBoard || r.onBoard;
   }
   // The note that this browser's records moved to an account goes too, signed in or out (AM.39).
   const browser = browserOf(who);

@@ -6,6 +6,7 @@ import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { sha256Hex } from '../netlify/functions/lib/ids';
 import { removeName } from '../netlify/functions/lib/moderate';
 import { GAME_DATA_WINDOW_MS, SIGN_IN_AGAIN_FIRST } from '../src/shared/session-age';
+import { cleanup } from '../netlify/functions/lib/cleanup';
 import { answerOf, finishedRun, handle, harness, sessionSignedIn, TEST_PUZZLES, TOKEN_A, TOKEN_B, USER_ID } from './helpers';
 
 describe('routing', () => {
@@ -886,14 +887,16 @@ describe('forget me', () => {
     expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: false, onBoard: false });
   });
 
-  it('reads no board for a player with no record: a score writes the record first', async () => {
+  // The follow-ups review, round 2, AM.54: a score that crossed the day's cleanup left an entry and its name with no record.
+  it('takes an entry and its name off the boards even when the player has no record', async () => {
     const h = harness();
-    await finishedRun(h, 1);
-    const read: string[] = [];
-    const watched = h.kv;
-    h.deps.kv = { get: (k) => (read.push(k), watched.get(k)), create: (k, v) => watched.create(k, v), replace: (k, v, e) => watched.replace(k, v, e), delete: (k) => watched.delete(k), keys: (p) => (read.push(`keys:${p}`), watched.keys(p)) };
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    await h.kv.delete(`player/${await sha256Hex(`player:${TOKEN_A}`)}`);
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toEqual({ forgotten: true, onBoard: true });
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toEqual([]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    // Nothing at all: nothing to say.
     expect((await h.call('POST', '/api/forget', { token: TOKEN_B })).body).toEqual({ forgotten: false, onBoard: false });
-    expect(read.filter((k) => k.includes('board'))).toEqual([]);
   });
 
   it('ends the game on screen when its runId comes along, and only the player’s own', async () => {
@@ -941,6 +944,7 @@ describe('my data', () => {
       createdAt: '2026-12-21T12:00:00.000Z',
       updatedAt: '2026-12-21T12:00:00.000Z',
       shown: { 'sayings-type': ['s1', 's2', 's3'] },
+      shownAt: { 'sayings-type': '2026-12-21T12:00:00.000Z' },
       entries: [
         { mode: 'sayings-type', period: 'all', name: 'Ada', best: 2, at: '2026-12-21T12:00:00.000Z', rank: 1 },
         { mode: 'sayings-type', period: 'week', week: '2026-W52', name: 'Ada', best: 2, at: '2026-12-21T12:00:00.000Z', rank: 1 },
@@ -948,7 +952,7 @@ describe('my data', () => {
       movedAt: null,
     });
     expect(await h.kv.keys('')).toEqual(before);
-    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, shown: {}, entries: [], movedAt: null });
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, shown: {}, shownAt: {}, entries: [], movedAt: null });
   });
 
   it('does not merge a device into the account, as /api/me does', async () => {
@@ -1121,7 +1125,7 @@ describe('sign-in review, round 1: Delete my account judged on the function’s 
 });
 
 describe('records of sentences shown carry when they were last written (AM.13)', () => {
-  it('a start, a right answer and a merge each date the record afresh', async () => {
+  it('a start and a right answer date the record afresh; a merge keeps the later of the two times (AM.52)', async () => {
     const h = harness();
     const device = await sha256Hex(`player:${TOKEN_A}`);
     const st = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
@@ -1131,6 +1135,79 @@ describe('records of sentences shown carry when they were last written (AM.13)',
     expect((await h.kv.get(`seen/${device}/sayings-type`))?.value).toMatchObject({ at: '2026-12-21T12:30:00.000Z' });
     h.clock.now = new Date('2026-12-21T13:00:00Z');
     await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer good.session.token' });
-    expect((await h.kv.get(`seen/${await sha256Hex(`user:${USER_ID}`)}/sayings-type`))?.value).toMatchObject({ at: '2026-12-21T13:00:00.000Z' });
+    expect((await h.kv.get(`seen/${await sha256Hex(`user:${USER_ID}`)}/sayings-type`))?.value).toMatchObject({ at: '2026-12-21T12:30:00.000Z' });
+  });
+});
+
+describe('12 months after the last game, through the real API (AM.13, AM.52, AM.53, AM.57)', () => {
+  const GOOD = { authorization: 'Bearer good.session.token' };
+  const boardNames = async (h: ReturnType<typeof harness>) => ((await h.call('GET', '/api/board?mode=sayings-type')).body.entries as { name: string }[]).map((e) => e.name);
+
+  it('a game and a name on the board are all gone at the first morning run 12 months and a day later, and the name is free', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    const later = new Date('2027-12-22T03:10:00Z');
+    await cleanup(h.kv, later);
+    h.clock.now = later;
+    expect(await boardNames(h)).toEqual([]);
+    expect(await h.kv.keys('player/')).toEqual([]);
+    expect(await h.kv.keys('seen/')).toEqual([]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'sayings-type', TOKEN_B), name: 'Ada', token: TOKEN_B })).status).toBe(200);
+  });
+
+  it('a game played since keeps everything, and a start alone counts as play', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    h.clock.now = new Date('2027-12-01T12:00:00Z');
+    await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A });
+    await cleanup(h.kv, new Date('2027-12-22T03:10:00Z'));
+    expect(await boardNames(h)).toEqual(['Ada']);
+  });
+
+  it('a sign-in alone does not restart the 12 months: the later of the browser’s and the account’s last game counts', async () => {
+    const h = harness();
+    h.clock.now = new Date('2026-01-10T12:00:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    h.clock.now = new Date('2026-12-10T12:00:00Z');
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD)).body).toMatchObject({ name: 'Ada' });
+    const account = await sha256Hex(`user:${USER_ID}`);
+    expect((await h.kv.get(`player/${account}`))?.value).toMatchObject({ updatedAt: '2026-12-10T12:00:00.000Z', playedAt: '2026-01-10T12:00:00.000Z' });
+    expect((await h.kv.get(`seen/${account}/sayings-type`))?.value).toMatchObject({ at: '2026-01-10T12:00:00.000Z' });
+    await cleanup(h.kv, new Date('2027-01-11T03:10:00Z'));
+    h.clock.now = new Date('2027-01-11T03:10:00Z');
+    expect(await boardNames(h)).toEqual([]);
+    expect(await h.kv.get(`player/${account}`)).toBeNull();
+  });
+
+  it('a score after a merge is the new last game', async () => {
+    const h = harness();
+    h.clock.now = new Date('2026-01-10T12:00:00Z');
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    h.clock.now = new Date('2026-06-10T12:00:00Z');
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+    h.clock.now = new Date('2026-12-10T12:00:00Z');
+    const runId = (await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A }, GOOD)).body.runId as string;
+    await h.call('POST', '/api/runs/give-up', { runId });
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type', TOKEN_A), name: 'Ada', token: TOKEN_A }, GOOD)).status).toBe(200);
+    expect((await h.kv.get(`player/${await sha256Hex(`user:${USER_ID}`)}`))?.value).toMatchObject({ playedAt: '2026-12-10T12:00:00.000Z' });
+  });
+
+  it('a name reserved by an id that holds nothing any more is free to take (AM.53)', async () => {
+    const h = harness();
+    await h.kv.create('name/ada', { v: 1, player: 'nobody-holds-this' });
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A })).status).toBe(200);
+    expect(((await h.kv.get('name/ada'))?.value as { player: string }).player).toBe(await sha256Hex(`player:${TOKEN_A}`));
+    // One that still holds something keeps it.
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_B });
+    expect((await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1, 'texts-type', TOKEN_B), name: 'Ada', token: TOKEN_B })).body.error).toBe('name-taken');
+  });
+
+  it('Download my data gives when each game was last played (AM.51)', async () => {
+    const h = harness();
+    await finishedRun(h, 1);
+    h.clock.now = new Date('2026-12-21T13:00:00Z');
+    await finishedRun(h, 1, 'texts-type');
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_A })).body.shownAt).toEqual({ 'sayings-type': '2026-12-21T12:00:00.000Z', 'texts-type': '2026-12-21T13:00:00.000Z' });
   });
 });

@@ -408,3 +408,33 @@ retention; keep level first order".
   nothing goes early. The page's "What is stored" and the README say so.
 - **AM.18:** the order stays level first, one cycle per level; nothing to
   change.
+
+## 16. The follow-ups review, round 2: AM.50 to AM.57
+
+- **AM.50 (major):** the morning runs remove a batch of players together
+  (`records.ts`, `forgetMany`): one write to each all-time board, then the
+  names, the records of sentences shown and the records, so a name is free
+  only once its entry is gone; weekly boards are left (an entry there has
+  played within three weeks). A batch that fails is counted in `failed` and
+  `left` for the next run, and the run goes on.
+- **AM.51:** `/api/mine` gives `shownAt`, and Download my data gives each
+  game's `lastPlayedAt`.
+- **AM.52:** the player record keeps `playedAt` (set by a score); a merge
+  keeps the later of the two, and of the two records of sentences' times, so
+  a sign-in alone does not restart the 12 months. The page and the README
+  say the 12 months are counted for each browser, or for the account once
+  signed in, and that a removed name stays refused.
+- **AM.53:** the 12-month sweeps run at 03 to 08 UTC, players and records of
+  sentences taking turns at going first; a reservation held by an id with no
+  record and no record of sentences is free to claim; a player record with
+  no readable time is dated by the run.
+- **AM.54:** each record is read again just before it goes, and skipped if a
+  game changed it (one round trip remains, with no conditional delete);
+  Forget me takes an id's entries, and the names on them, off the boards even
+  when it finds no record.
+- **AM.55, AM.56:** a start counts sign-outs from after it has the session;
+  a start or a score sent without a session clears `acm:merged` when it is
+  sent.
+- **AM.57:** tests for the eight lines no test held, two players on one board
+  in one run on a store that takes time, a real game through the API to the
+  run a year later, and what a merge does to the times.

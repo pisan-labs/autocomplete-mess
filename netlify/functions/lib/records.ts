@@ -130,7 +130,7 @@ export async function forgetOne(kv: KV, id: string, now: Date): Promise<{ remove
   const names = new Map<string, string>();
   const held = asPlayer(record?.value)?.name;
   if (held) names.set(nameKey(held), held);
-  // The boards together (different keys), then the names, then the records of sentences together (AM.61).
+  // The boards together (different keys), then the records of sentences together, then the names, and the record last (AM.61, AM.67).
   const boards = await Promise.all(
     boardsKept(now).map((key) =>
       update(kv, key, (cur) => {

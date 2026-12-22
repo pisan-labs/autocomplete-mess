@@ -494,7 +494,7 @@ describe('the 12-month runs, round 3 of the follow-ups review (AM.50, AM.53, AM.
       delete: (k) => kv.delete(k),
       keys: (p) => kv.keys(p),
       get: async (k) => {
-        if (++reads === 2) {
+        if (k === 'seen/x/sayings-type' && ++reads === 2) {
           const cur = await kv.get(k);
           await kv.replace(k, { v: 1, ids: ['s1', 's2'], at: RECENT }, cur!.etag);
         }
@@ -515,12 +515,12 @@ describe('the 12-month runs, round 3 of the follow-ups review (AM.50, AM.53, AM.
       const counting: KV = { ...kv, get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), delete: (k) => kv.delete(k), keys: (p) => (p === first ? listed++ : 0, kv.keys(p)) };
       // Time runs out once the first of the two has been listed.
       const done = await cleanup(counting, new Date(`2027-12-22T${hour}:10:00Z`), () => (listed > 0 ? BUDGET_MS + 1 : 0));
-      expect(done.unlisted, hour).toEqual([second, 'board/*/all']);
+      expect(done.unlisted, hour).toEqual([second]);
     }
     const nothing = await cleanup(await leavingStore(1), new Date('2027-12-22T09:10:00Z'));
     expect(nothing).toMatchObject({ players: 0, seen: 0 });
     const allGone = await cleanup(new MemoryKV(), RUN, () => BUDGET_MS + 1);
-    expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'player/', 'seen/', 'board/*/all']);
+    expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'board/*/all', 'player/', 'seen/']);
   });
 });
 
@@ -584,5 +584,41 @@ describe('the follow-ups review, round 4, in the cleanup (AM.67)', () => {
     expect((await cleanup(watching, new Date('2027-12-22T03:10:00Z'))).players).toBe(2);
     const lastBoard = ops.map((o) => o.startsWith('write board/')).lastIndexOf(true);
     expect(ops.findIndex((o) => o.startsWith('delete name/'))).toBeGreaterThan(lastBoard);
+  });
+});
+
+describe('the follow-ups review, round 5, in the cleanup (AM.69)', () => {
+  const RUN = new Date('2027-12-22T03:10:00Z');
+  const stranded = { player: 'x', name: 'Xa', best: 2, at: '2026-01-01T00:00:00.000Z' };
+
+  it('removes a stranded entry even when the sweeps of players and records run out of time, at either hour', async () => {
+    for (const hour of ['03', '04']) {
+      const kv = new MemoryKV();
+      await kv.create('board/sayings-type/all', { v: 1, entries: [stranded] });
+      await kv.create('name/xa', { v: 1, player: 'x', at: '2026-01-01T00:00:00.000Z' });
+      await kv.create('seen/x/sayings-type', { v: 1, ids: ['s1'], at: '2026-01-01T00:00:00.000Z' });
+      let swept = false;
+      const watching: KV = { ...kv, get: (k) => kv.get(k), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), delete: (k) => kv.delete(k), keys: (p) => ((swept ||= p === 'player/' || p === 'seen/'), kv.keys(p)) };
+      // Time runs out the moment either 12-month sweep starts listing.
+      const done = await cleanup(watching, new Date(`2027-12-22T${hour}:10:00Z`), () => (swept ? BUDGET_MS + 1 : 0));
+      // One of the two found the time gone; the stranded entry went before either.
+      expect(done.unlisted.filter((p) => p === 'player/' || p === 'seen/'), hour).toHaveLength(1);
+      expect(done.unlisted, hour).not.toContain('board/*/all');
+      expect(done.players, hour).toBe(1);
+      expect(((await kv.get('board/sayings-type/all'))?.value as { entries: unknown[] }).entries, hour).toEqual([]);
+      expect(await kv.get('name/xa'), hour).toBeNull();
+      expect(await kv.get('seen/x/sayings-type'), hour).toBeNull();
+    }
+  });
+
+  it('reads no record of sentences for an old entry whose id still has a record', async () => {
+    const kv = new MemoryKV();
+    await kv.create('board/sayings-type/all', { v: 1, entries: [{ ...stranded, player: 'y' }] });
+    await kv.create('player/y', { v: 1, name: 'Xa', best: { 'sayings-type': 2 }, createdAt: 'x', updatedAt: 'x', playedAt: '2027-12-01T00:00:00.000Z' });
+    const read: string[] = [];
+    const counting: KV = { ...kv, get: (k) => (read.push(k), kv.get(k)), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), delete: (k) => kv.delete(k), keys: (p) => kv.keys(p) };
+    expect((await cleanup(counting, RUN)).players).toBe(0);
+    expect(read.filter((k) => k.startsWith('seen/'))).toEqual([]);
+    expect(((await kv.get('board/sayings-type/all'))?.value as { entries: unknown[] }).entries).toHaveLength(1);
   });
 });

@@ -129,6 +129,8 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
   });
   if (RETENTION_HOURS.includes(now.getUTCHours())) {
     const since = retainedSince(now);
+    // Stranded entries first: few reads, and a long sweep below cannot starve them (AM.69).
+    await removeStranded(since);
     // Neither kind waits behind the other every day: the order turns over each hour (AM.53).
     const players = () => visit('player/', (batch) => removePlayers(batch, since));
     const records = () => visit('seen/', (batch) => removeRecords(batch, since));
@@ -139,7 +141,6 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
       await records();
       await players();
     }
-    await removeStranded(since);
   }
   return done;
 
@@ -167,11 +168,14 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
           return;
         }
         const batch = ids.slice(i, i + BATCH);
-        const held = await Promise.all(batch.map((id) => Promise.all([kv.get(`player/${id}`), ...MODES.map((m) => kv.get(seenKey(id, m)))])));
-        const leaving = batch
+        // Most old entries still have a record: one read each, and the records of sentences only for the rest (AM.69).
+        const records = await Promise.all(batch.map((id) => kv.get(`player/${id}`)));
+        const orphans = batch.filter((_, j) => records[j] === null);
+        const held = await Promise.all(orphans.map((id) => Promise.all(MODES.map((m) => kv.get(seenKey(id, m))))));
+        const leaving = orphans
           .map((id, j) => ({ id, hits: held[j] }))
-          .filter(({ hits }) => hits[0] === null && hits.slice(1).every((s) => s === null || (seenAt(s.value) ?? Infinity) < since))
-          .map(({ id, hits }) => ({ id, name: old.get(id) ?? null, seen: MODES.map((m) => seenKey(id, m)).filter((_, j) => hits[j + 1] !== null) }));
+          .filter(({ hits }) => hits.every((s) => s === null || (seenAt(s.value) ?? Infinity) < since))
+          .map(({ id, hits }) => ({ id, name: old.get(id) ?? null, seen: MODES.map((m) => seenKey(id, m)).filter((_, j) => hits[j] !== null) }));
         await forgetMany(kv, leaving);
         done.players += leaving.length;
       }

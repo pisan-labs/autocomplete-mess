@@ -478,3 +478,16 @@ retention; keep level first order".
   records of sentences, then the names, and the record last, so a failure
   part-way frees no name; tests for that order, a failure part-way, a
   reservation 47 and 49 hours old, and one that changed after it was read.
+
+## 19. The follow-ups review, round 5: AM.69 (and AM.71's comment)
+
+- **AM.69:** the stranded entries' sweep runs first in each morning run, before
+  the players' and the records' sweeps, so a long sweep cannot starve it; it
+  reads each old id's record first, and the records of sentences only for the
+  ids with none. Tests: both sweeps run out of time at 03 and 04 UTC and the
+  entry, its name and its old record of sentences still go; an old entry whose
+  id has a record reads no record of sentences.
+- **AM.71 (comment only):** forgetOne's comment gives the order it runs in.
+- **Left for a pull request after #6:** AM.68 (the sweep deletes without
+  reading again), AM.70 (one old entry takes the id's newer ones too) and
+  AM.71's tests.

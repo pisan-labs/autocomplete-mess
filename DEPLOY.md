@@ -106,17 +106,27 @@ file.
 
 ## Turning on sign-in
 
-Sign-in is built and tested, and switched off. To switch it on:
+Switched on (22 December 2026, the owner in PManager's session: "Deploy asap
+with login") together with the fixes it waited for (review of main, AM.10 and
+AM.16).
 
-1. In claude-built-apps, add `autocomplete-mess` to `EXTERNAL_APP_LABELS` in
-   `platform/src/signin/validate.ts` (a pull request), then redeploy
-   `sign-in-link` and `delete-account` (each waits for the owner's approval).
-   Without this, email codes and account deletion are refused for this app.
-2. Here, a pull request that sets `SIGN_IN_ENABLED = true` in
-   `src/shared/config.ts`, reviewed and released like any other.
-3. Live check: sign in with an emailed code and with Google; see the name and
-   streaks follow to a second browser; delete the account and see the name
-   gone from the board.
+1. **Platform (PManager's):** in claude-built-apps, `autocomplete-mess` in
+   `EXTERNAL_APP_LABELS` (`platform/src/signin/validate.ts`,
+   pisanuw/claude-built-apps#114), then `sign-in-link` and `delete-account`
+   redeployed (each waits for the owner's approval). Without it, emailed codes
+   and account deletion are refused for this app; Google sign-in does not
+   depend on it.
+2. **Here:** `SIGN_IN_ENABLED = true` in `src/shared/config.ts`. That one line
+   shows the buttons (the page loads the sign-in code), lets the function
+   accept sessions (`netlify/functions/api.mts`), and gives the page the policy
+   sign-in needs (`csp.ts`). The public Supabase address and anon key are
+   already in `netlify.toml`.
+3. **Live check:** sign in with Google and with an emailed code; see the name
+   and streaks follow to a second browser; use Forget me signed in and see the
+   name gone; delete the account and see the name gone from the board. The
+   privacy text says that a deletion started in another HintWise app does not
+   reach this game (AM.15, point 2: the owner's choice until the platform calls
+   this app's forget address).
 
 ## Keeping the platform copies current
 

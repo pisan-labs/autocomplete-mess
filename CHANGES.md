@@ -27,3 +27,10 @@
 2026-12-21 [code] AM.26, AM.27, AM.29: counters over eight keys, scores counted like games, salt read first and deleted first, no listing past the cleanup's budget, @hourly pinned.
 2026-12-21 [code] AM.28: Pick it's choices weigh commonness in the game's own text; the commonest-words rule falls from 0.54-0.67 to about 0.38, pinned in the test and said in the docs.
 2026-12-21 [doc] AM.30, AM.31, AM.32: privacy sentences, Forget me's answer and board, the live check's token, SCOWL's notice and its whole file in data/.
+2026-12-22 [plan] Owner asked (via PManager) why there is no Google sign-in; PManager asked for AM.10 and AM.16 first, with AM.33-37; SIGN_IN_ENABLED stays false until a review and the owner's word.
+2026-12-22 [code] AM.10: signed-in writes merge the device first; Forget me signed in removes the device's records too; moved/<device> keeps a pre-sign-in game recording; the page retries /api/me and keeps its code unless merged.
+2026-12-22 [code] AM.16: the page's session waits for the sign-in code; a bearer not shaped like a JWT gets 401 without an auth call. AM.15 point 1: no game data removed when the sign-in is over 14 minutes old.
+2026-12-22 [code] AM.33, AM.34 fixed (details after release); AM.35 record written before the run at a start; AM.36 tests; AM.37 wordings.
+2026-12-22 [decision] Owner, in PManager's session: "Deploy asap with login" and "Do the full fix afterwards"; AM.15 point 2 as option (ii) for now: the page says a deletion from another HintWise app does not reach this game.
+2026-12-22 [code] Sign-in switched on (SIGN_IN_ENABLED = true) with AM.10 and AM.16; DEPLOY.md's "Turning on sign-in" and the privacy text updated. PManager merges and deploys after the Reviewer.
+2026-12-22 [code] AM.38: Delete my account with a sign-in over 14 minutes old, or no readable sign-in time, now answers "sign in again" on the page and asks the platform nothing; the review's table of ages is a test.

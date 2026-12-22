@@ -28,6 +28,17 @@ export type UserCheck =
 
 export type VerifyUser = (token: string) => Promise<UserCheck>;
 
+const SESSION_SHAPE = /^[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}$/;
+
+/**
+ * A Supabase session token is a JWT: three base64url parts joined by dots.
+ * Anything else is refused before the auth service is asked, so nobody can
+ * make the function call out with any ten characters (review, AM.16).
+ */
+export function sessionShaped(token: string): boolean {
+  return token.length <= 8192 && SESSION_SHAPE.test(token);
+}
+
 /** The session token in an Authorization header, or null. */
 export function bearerToken(header: string | null | undefined): string | null {
   if (typeof header !== 'string') return null;

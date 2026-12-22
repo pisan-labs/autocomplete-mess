@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { mountApp, rankText, streakBand, type AppDeps } from '../src/app';
+import { MERGE_RETRY_MS, mountApp, rankText, streakBand, type AppDeps } from '../src/app';
 import { ApiError, httpApi, type Api } from '../src/lib/api';
 import { localState } from '../src/lib/local';
 import { answerOf, handle, harness, type Harness } from './helpers';
@@ -378,7 +378,7 @@ describe('the game page', () => {
     click('give-up');
     await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Ada/));
 
-    session = 'good-session-token';
+    session = 'good.session.token';
     await app.signedInChanged(true);
     expect(local.name()).toBe('Ada');
     expect(local.best('sayings-type')).toBe(2);
@@ -393,20 +393,52 @@ describe('the game page', () => {
 
   it('on sign-in with an account that has no name yet, asks for one at the next score', async () => {
     const h = harness();
-    const { app, local } = setup({ session: async () => 'good-session-token' }, h);
+    const { app, local } = setup({ session: async () => 'good.session.token' }, h);
     local.setName('Stale');
     await app.signedInChanged(true);
     expect(local.name()).toBeNull();
     // A failing check keeps what the device knows.
-    const broken = setup({ session: async () => 'down-session-token' }, h);
+    const broken = setup({ session: async () => 'down.session.token', wait: async () => {} }, h);
     broken.local.setName('Kept');
     await broken.app.signedInChanged(true);
     expect(broken.local.name()).toBe('Kept');
   });
 
+  // Review of main, AM.10.
+  it('tries the merge again when it fails at sign-in, and then lets sign-out start afresh', async () => {
+    const h = harness();
+    const real = routed(h);
+    let fails = 1;
+    const waits: number[] = [];
+    const { app, local } = setup(
+      {
+        api: { ...real, me: async (who) => (fails-- > 0 ? Promise.reject(new ApiError(503, 'auth-unavailable', 'down')) : real.me(who)) },
+        session: async () => 'good.session.token',
+        wait: async (ms) => void waits.push(ms),
+      },
+      h,
+    );
+    const token = local.token();
+    await app.signedInChanged(true);
+    expect(waits).toEqual([MERGE_RETRY_MS[0]]);
+    await app.signedInChanged(false);
+    expect(local.token()).not.toBe(token);
+  });
+
+  it('keeps the device’s code at sign-out when the merge never succeeded, so nothing is stranded', async () => {
+    const h = harness();
+    const { app, local } = setup({ session: async () => 'down.session.token', wait: async () => {} }, h);
+    local.setName('Ada');
+    const token = local.token();
+    await app.signedInChanged(true);
+    await app.signedInChanged(false);
+    expect(local.token()).toBe(token);
+    expect(local.name()).toBe('Ada');
+  });
+
   it('sends the HintWise session with the score when signed in', async () => {
     const h = harness();
-    setup({ session: async () => 'good-session-token' }, h);
+    setup({ session: async () => 'good.session.token' }, h);
     await startGame('sayings', 'type');
     await guess(answerOf(text('mess')));
     click('give-up');
@@ -414,7 +446,7 @@ describe('the game page', () => {
     $<HTMLInputElement>('name').value = 'Signed In';
     submit('name-form');
     await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Signed In/));
-    const me = await h.call('POST', '/api/me', { token: 'Z'.repeat(43) }, { authorization: 'Bearer good-session-token' });
+    const me = await h.call('POST', '/api/me', { token: 'Z'.repeat(43) }, { authorization: 'Bearer good.session.token' });
     expect(me.body.name).toBe('Signed In');
   });
 });

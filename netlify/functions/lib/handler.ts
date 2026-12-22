@@ -37,7 +37,7 @@ import {
   type StartResponse,
 } from '../../../src/shared/api';
 import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
-import { bearerToken, type VerifyUser } from './auth';
+import { bearerToken, sessionShaped, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
 import { KEEP_WEEKS } from './cleanup';
 import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withoutPlayer, withScore, type StoredEntry } from './board';
@@ -180,6 +180,7 @@ async function whoIs(req: Request, body: Record<string, unknown>, deps: Deps): P
   const session = bearerToken(req.headers.get('authorization'));
   if (session) {
     if (!deps.verifyUser) reject(401, 'sign-in-off', 'Sign-in is not available yet. You can play with a nickname.');
+    if (!sessionShaped(session)) reject(401, 'signed-out', 'Your sign-in has expired. Please sign in again.');
     const who = await deps.verifyUser(session);
     if (who.kind === 'user') {
       return {
@@ -199,6 +200,18 @@ async function identify(req: Request, body: Record<string, unknown>, deps: Deps)
   return (await whoIs(req, body, deps)).player;
 }
 
+/**
+ * Who asks, with this device's records moved to the account first when a
+ * signed-in player sends the device's token too. Every signed-in call that
+ * writes does this, so a merge that failed on sign-in (/api/me) is made up
+ * at the next one, and nothing stays stranded under the device (review, AM.10).
+ */
+async function whoMerged(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Who> {
+  const who = await whoIs(req, body, deps);
+  if (who.device) await adopt(who.device, who.player, deps);
+  return who;
+}
+
 const BUSY_NETWORK = 'A great many games have come from your network this hour. Please try again in a little while.';
 
 /** The other requests that write are counted per address (limits.ts), before any work or sign-in check. */
@@ -213,7 +226,7 @@ async function slowDown(kind: 'score' | 'other', deps: Deps): Promise<void> {
  */
 async function playerOf(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string> {
   try {
-    return await identify(req, body, deps);
+    return (await whoMerged(req, body, deps)).player;
   } catch (err) {
     if (!(err instanceof HttpError) || !isToken(body.token)) throw err;
     return deps.sha256Hex(`player:${body.token}`);
@@ -247,10 +260,12 @@ async function start(req: Request, body: Record<string, unknown>, deps: Deps): P
   // The pick takes a sentence already on record only when its level has nothing new left.
   const restart = record.includes(first.id);
   const run = newRun(id, mode, now, first, deps.rng, player, recordAfter(record, first, pool, [], restart));
+  // The record first: nothing is shown yet, so a failure here is a plain 503, and the game's later
+  // right answers find a record to add to (review round 3, AM.35).
+  await writeRecord(player, mode, first, [], restart, true, deps);
   if (!(await deps.kv.create(runKey(id) as string, run))) {
     return fail(503, 'store', 'The game could not start. Please try again.');
   }
-  await remember(player, mode, first, [], restart, true, deps);
   const out: StartResponse = { runId: id, mode, streak: 0, puzzle: toView(first, run.choices), poolSize: pool.length };
   return json(201, out);
 }
@@ -275,13 +290,32 @@ function currentPuzzle(run: Run, deps: Deps): Puzzle {
  * game ends: a game left open has shown its sentences, and the answers of
  * those solved, all the same (review of main, AM.17).
  */
-async function remember(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, create: boolean, deps: Deps): Promise<void> {
+function movedTo(x: unknown): string | null {
+  return x && typeof x === 'object' && typeof (x as { to?: unknown }).to === 'string' ? (x as { to: string }).to : null;
+}
+
+/**
+ * Adds `served` to the player's record. At a right answer (`create` false) the
+ * record must still exist: Forget me in another tab removed it, and it stays
+ * removed (AM.12). When it is missing because the device's records moved to
+ * an account that signed in on it during the game (adopt leaves
+ * `moved/<device>`), the account's record takes the sentence, if it still
+ * exists (AM.10, AM.35).
+ */
+async function writeRecord(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, create: boolean, deps: Deps): Promise<void> {
   const pool = poolOf(deps.puzzles, mode);
+  const add = (always: boolean) => (cur: unknown) => (cur === null && !always ? undefined : { v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun, restart) });
+  const r = await update(deps.kv, seenKey(player, mode), add(create));
+  if (r.written || create) return;
+  const to = movedTo((await deps.kv.get(`moved/${player}`))?.value);
+  if (to) await update(deps.kv, seenKey(to, mode), add(false));
+}
+
+/** At a right answer the game has already moved on (the run is written), so a failed write is logged, not answered (AM.24). */
+async function remember(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, deps: Deps): Promise<void> {
   try {
-    // At a right answer the record must still exist: Forget me in another tab removed it, and it stays removed (AM.12).
-    await update(deps.kv, seenKey(player, mode), (cur) => (cur === null && !create ? undefined : { v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun, restart) }));
+    await writeRecord(player, mode, served, inRun, restart, false, deps);
   } catch (err) {
-    // The game has already moved on (the run is written), so the answer goes out; the run's own copy keeps the sentence (AM.24).
     deps.log?.(`api record: ${err instanceof Error ? err.name : 'error'}; the run keeps its copy`);
   }
 }
@@ -290,7 +324,7 @@ async function save(key: string, etag: string, step: Step, deps: Deps, served: P
   if (!(await deps.kv.replace(key, step.run, etag))) {
     return fail(409, 'busy', 'Your last answer is still being checked. Please wait a moment.');
   }
-  if (served && step.run.player) await remember(step.run.player, step.run.mode, served, step.run.seen, restart, false, deps);
+  if (served && step.run.player) await remember(step.run.player, step.run.mode, served, step.run.seen, restart, deps);
   return json(200, step.response);
 }
 
@@ -389,13 +423,13 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   const name = cleanName(body.name);
   if (isBlockedName(name)) return fail(422, 'name-blocked', NAME_REFUSED);
   await slowDown('score', deps);
-  const { player, device } = await whoIs(req, body, deps);
+  const { player, device } = await whoMerged(req, body, deps);
 
   const { key, run, etag } = await loadRun(body, deps);
   if (run.status !== 'over') return fail(409, 'run-not-over', 'Finish the game first.');
   // Only the player who started the game may score it; signed in, a game this device began before signing in counts too.
   if (!run.player || (run.player !== player && run.player !== device)) {
-    return fail(403, 'not-your-game', 'This game was started somewhere else. Start a new game here to go on the board.');
+    return fail(403, 'not-your-game', 'This game belongs to another browser or account (signing in or out during a game does that). Start a new game to go on the board.');
   }
   if (run.streak < 1) return fail(422, 'no-score', 'Solve at least one sentence to get on the board.');
   // Put on the board by someone else, or before a game recorded who scored it: done.
@@ -417,7 +451,10 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
     }
     return fail(409, 'already-submitted', 'This game is already being put on the board.');
   }
-  return json(200, await countScore(marked, player, name, deps));
+  const result = await countScore(marked, player, name, deps);
+  // A send again under another name: the name the earlier send took is given back (review round 3, AM.34).
+  if (run.submittedName && nameKey(run.submittedName) !== nameKey(name)) await releaseName(run.submittedName, player, deps);
+  return json(200, result);
 }
 
 /**
@@ -444,8 +481,8 @@ async function countScore(run: Run, player: string, name: string, deps: Deps): P
   const all = (await update(deps.kv, boardKey(run.mode, 'all', week), (cur) => withScore(cur, entry))).value;
   const wk = (await update(deps.kv, boardKey(run.mode, 'week', week), (cur) => withScore(cur, entry))).value;
   // A new name shows on every entry of this player on the boards shown: all time and this week, in every game.
-  const previous = run.submittedOver ?? oldName;
-  if (previous !== null && previous !== name) await renameEverywhere(player, name, thisWeek, deps);
+  // Either the record's name a moment ago or the one before this game may differ (review round 3, AM.33).
+  if ((oldName !== null && oldName !== name) || (run.submittedOver != null && run.submittedOver !== name)) await renameEverywhere(player, name, thisWeek, deps);
   // The page shows this week's board; a game that ended last week went on last week's.
   const shownWeek = week === thisWeek ? wk : (await deps.kv.get(boardKey(run.mode, 'week', thisWeek)))?.value;
   return {
@@ -479,7 +516,10 @@ async function renameEverywhere(player: string, name: string, week: string, deps
 async function adopt(device: string, account: string, deps: Deps): Promise<void> {
   if (device === account) return;
   const dev = asPlayer((await deps.kv.get(`player/${device}`))?.value);
-  if (!dev) return adoptSeen(device, account, deps);
+  if (!dev) {
+    if (await adoptSeen(device, account, deps)) await markMoved(device, account, deps);
+    return;
+  }
   const now = deps.now().toISOString();
   const merged = await update(deps.kv, `player/${account}`, (cur): PlayerRecord => {
     const acc = asPlayer(cur);
@@ -507,23 +547,31 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
   }
   await adoptSeen(device, account, deps);
   await deps.kv.delete(`player/${device}`);
+  await markMoved(device, account, deps);
 }
 
-/** The device's record of sentences shown joins the account's, mode by mode. */
-async function adoptSeen(device: string, account: string, deps: Deps): Promise<void> {
+/** Where a device's records went, so a game it began before signing in keeps recording, under the account. */
+async function markMoved(device: string, account: string, deps: Deps): Promise<void> {
+  await update(deps.kv, `moved/${device}`, (cur) => (movedTo(cur) === account ? undefined : { v: 1, to: account }));
+}
+
+/** The device's record of sentences shown joins the account's, mode by mode; true when any moved. */
+async function adoptSeen(device: string, account: string, deps: Deps): Promise<boolean> {
+  let moved = false;
   for (const mode of MODES) {
     const from = await deps.kv.get(seenKey(device, mode));
     if (!from) continue;
     const pool = poolOf(deps.puzzles, mode);
     await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool) }));
     await deps.kv.delete(seenKey(device, mode));
+    moved = true;
   }
+  return moved;
 }
 
 async function me(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   await slowDown('other', deps);
-  const { player, device } = await whoIs(req, body, deps);
-  if (device) await adopt(device, player, deps);
+  const { player } = await whoMerged(req, body, deps);
   const record = asPlayer((await deps.kv.get(`player/${player}`))?.value);
   const out: MeResult = { name: record ? record.name : null, best: record ? record.best : {} };
   return json(200, out);
@@ -574,6 +622,30 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
   return json(200, out);
 }
 
+/** Removes one player id everywhere: its name, its board entries, its record and its records of sentences shown. */
+async function forgetOne(id: string, deps: Deps): Promise<{ removed: boolean; record: boolean }> {
+  const recordKey = `player/${id}`;
+  const record = await deps.kv.get(recordKey);
+  const held = asPlayer(record?.value);
+  if (held?.name) await releaseName(held.name, id, deps);
+  let removed = false;
+  // A score writes the player's record before any board, so no record means no entry anywhere.
+  if (record) {
+    for (const key of boardsKept(deps.now())) {
+      removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, id))).written || removed;
+    }
+    await deps.kv.delete(recordKey);
+  }
+  for (const mode of MODES) {
+    const key = seenKey(id, mode);
+    if (await deps.kv.get(key)) {
+      await deps.kv.delete(key);
+      removed = true;
+    }
+  }
+  return { removed, record: !!record };
+}
+
 async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   await slowDown('other', deps);
   const { player, device } = await whoIs(req, body, deps);
@@ -583,27 +655,18 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
     const hit = await deps.kv.get(openRun);
     if (hit && isRun(hit.value) && hit.value.player && (hit.value.player === player || hit.value.player === device)) await deps.kv.delete(openRun);
   }
-  const recordKey = `player/${player}`;
-  const record = await deps.kv.get(recordKey);
-  const held = asPlayer(record?.value);
-  if (held?.name) await releaseName(held.name, player, deps);
-  let removed = false;
-  // A score writes the player's record before any board, so no record means no entry anywhere.
-  if (record) {
-    for (const key of boardsKept(deps.now())) {
-      removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, player))).written || removed;
-    }
-    await deps.kv.delete(recordKey);
+  // Signed in with this device's token too: the device is forgotten with the account, whether or not
+  // its records were ever merged, so Forget me and Delete my account strand nothing (review, AM.10).
+  const ids = device && device !== player ? [player, device] : [player];
+  let forgotten = false;
+  let onBoard = false;
+  for (const id of ids) {
+    const r = await forgetOne(id, deps);
+    forgotten = forgotten || r.removed || r.record;
+    onBoard = onBoard || r.record;
   }
-  let seen = false;
-  for (const mode of MODES) {
-    const key = seenKey(player, mode);
-    if (await deps.kv.get(key)) {
-      await deps.kv.delete(key);
-      seen = true;
-    }
-  }
-  const out: ForgetResult = { forgotten: removed || !!record || seen, onBoard: !!record };
+  if (device) await deps.kv.delete(`moved/${device}`);
+  const out: ForgetResult = { forgotten, onBoard };
   // The board the page shows, from the store, not from Netlify's edge copy of GET /api/board (review, AM.7).
   if (isMode(body.mode)) out.board = ranked((await deps.kv.get(boardKey(body.mode, body.period === 'week' ? 'week' : 'all', isoWeek(deps.now()))))?.value);
   return json(200, out);

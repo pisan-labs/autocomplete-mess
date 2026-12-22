@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { MAX_BODY_BYTES, MAX_GUESS_CHARS, STARTS_PER_HOUR } from '../netlify/functions/lib/handler';
 import { addressPart, OTHER_PER_ADDRESS_HOUR, SCORES_PER_ADDRESS_HOUR, SHARDS, STARTS_PER_ADDRESS_HOUR } from '../netlify/functions/lib/limits';
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { sha256Hex } from '../netlify/functions/lib/ids';
 import { removeName } from '../netlify/functions/lib/moderate';
-import { answerOf, finishedRun, handle, harness, TEST_PUZZLES, TOKEN_A, TOKEN_B } from './helpers';
+import { answerOf, finishedRun, handle, harness, TEST_PUZZLES, TOKEN_A, TOKEN_B, USER_ID } from './helpers';
 
 describe('routing', () => {
   it('answers 404 for unknown paths and 405 for the wrong method', async () => {
@@ -283,6 +284,35 @@ describe('a new game after earlier ones', () => {
     expect(await h.kv.keys('seen/')).toEqual([]);
   });
 
+  it('a record write that fails at the start answers 503 and starts no game (AM.35)', async () => {
+    const h = roomy();
+    const real = h.kv;
+    h.deps.kv = {
+      get: (k) => real.get(k),
+      create: (k, v) => (k.startsWith('seen/') ? Promise.reject(new Error('blobs down')) : real.create(k, v)),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+    };
+    expect((await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A })).status).toBe(503);
+    expect(await real.keys('run/')).toEqual([]);
+  });
+
+  it('restarts a level’s cycle at a right answer when the level has nothing new left (AM.36)', async () => {
+    // Two level-2 sentences in sayings-type, both shown in earlier games.
+    const h = harness({
+      puzzles: [...TEST_PUZZLES, { id: 's9', deck: 'sayings', style: 'type', level: 2, answer: 'Every dog has its day', mess: 'Ever dot his its dry' }],
+    });
+    const me = await sha256Hex(`player:${TOKEN_A}`);
+    await h.kv.create(`seen/${me}/sayings-type`, { v: 1, ids: ['s2', 's9'] });
+    const start = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }); // s1, level 1
+    // Solved: level 1 has nothing left in this run, so level 2, which has nothing new: its cycle starts again.
+    const r = await h.call('POST', '/api/runs/guess', { runId: start.body.runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
+    expect((r.body.next as { id: string }).id).toBe('s2');
+    const ids = ((await h.kv.get(`seen/${me}/sayings-type`))?.value as { ids: string[] }).ids;
+    expect([...ids].sort()).toEqual(['s1', 's2']);
+  });
+
   it('a game left open at its first sentence counts that sentence too', async () => {
     const h = roomy();
     await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
@@ -291,16 +321,16 @@ describe('a new game after earlier ones', () => {
 
   it('follows a signed-in player, and an expired sign-in falls back to the device', async () => {
     const h = roomy();
-    const session = { authorization: 'Bearer good-session-token' };
+    const session = { authorization: 'Bearer good.session.token' };
     expect(await playThrough(h, 'sayings-type', TOKEN_A, session)).toBe('s1');
     expect(await playThrough(h, 'sayings-type', TOKEN_B, session)).toBe('s6');
-    expect(await playThrough(h, 'sayings-type', TOKEN_A, { authorization: 'Bearer expired-session-token' })).toBe('s1');
+    expect(await playThrough(h, 'sayings-type', TOKEN_A, { authorization: 'Bearer expired.session.token' })).toBe('s1');
     expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s6');
   });
 
   it('a device’s record joins the account on sign-in, and Forget me clears it', async () => {
     const h = roomy();
-    const session = { authorization: 'Bearer good-session-token' };
+    const session = { authorization: 'Bearer good.session.token' };
     await playThrough(h, 'sayings-type', TOKEN_A);
     await h.call('POST', '/api/me', { token: TOKEN_A }, session);
     expect(await h.kv.keys('seen/')).toHaveLength(1);
@@ -444,7 +474,7 @@ describe('scores', () => {
     expect(r.body.error).toBe('not-your-game');
     expect(await h.kv.get('name/bea')).toBeNull();
     // Signed in, a game this device began before signing in is still theirs.
-    const session = { authorization: 'Bearer good-session-token' };
+    const session = { authorization: 'Bearer good.session.token' };
     expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }, session)).status).toBe(200);
   });
 
@@ -570,7 +600,13 @@ describe('scores', () => {
     let release: () => void = () => {};
     const bothRead = new Promise<void>((r) => (release = r));
     let reads = 0;
-    let createdFirst = false;
+    // The send that takes the name writes the run only after the other send has: it loses. Each send is
+    // told apart by its async context, and ordered by a promise, not the clock (review round 3, AM.36).
+    const sends = new AsyncLocalStorage<string>();
+    let taker: string | undefined;
+    let otherWrote: () => void = () => {};
+    const other = new Promise<void>((r) => (otherWrote = r));
+    const deleted: string[] = [];
     h.deps.kv = {
       get: async (k) => {
         if (k.startsWith('run/') && reads < 2) {
@@ -581,28 +617,67 @@ describe('scores', () => {
         }
         return real.get(k);
       },
-      // The send that creates the slot writes the run second, so it loses.
       create: async (k, v) => {
         const made = await real.create(k, v);
-        if (k === 'name/ada' && made) createdFirst = true;
+        if (k === 'name/ada' && made) taker = sends.getStore();
         return made;
       },
       replace: async (k, v, e) => {
-        if (k.startsWith('run/') && createdFirst && (v as { submittedName?: string }).submittedName === 'Ada') {
-          createdFirst = false;
-          await new Promise((r) => setTimeout(r, 5));
+        if (!k.startsWith('run/')) return real.replace(k, v, e);
+        if (sends.getStore() === taker) {
+          await other;
+          return real.replace(k, v, e);
         }
-        return real.replace(k, v, e);
+        const ok = await real.replace(k, v, e);
+        otherWrote();
+        return ok;
       },
+      delete: async (k) => {
+        deleted.push(k);
+        return real.delete(k);
+      },
+      keys: (p) => real.keys(p),
+    };
+    const answers = await Promise.all(
+      ['one', 'two'].map((id) => sends.run(id, () => h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }))),
+    );
+    expect(taker).toBeDefined();
+    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
+    // The loser took the name, and left it to the winner.
+    expect(answers[taker === 'one' ? 0 : 1].status).toBe(409);
+    expect(deleted).toEqual([]);
+    expect((await real.get('name/ada'))?.value).toMatchObject({ player: await sha256Hex(`player:${TOKEN_A}`) });
+  });
+
+  it('a game sent again under the name held before it renames the other games’ entries too (AM.33)', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 2), name: 'Ada', token: TOKEN_A });
+    const texts = await finishedRun(h, 1, 'texts-type');
+    await h.call('POST', '/api/scores', { runId: texts, name: 'Bob', token: TOKEN_A });
+    expect((await h.call('POST', '/api/scores', { runId: texts, name: 'Ada', token: TOKEN_A })).status).toBe(200);
+    for (const q of ['mode=sayings-type', 'mode=sayings-type&period=week', 'mode=texts-type']) {
+      expect((await h.call('GET', `/api/board?${q}`)).body.entries, q).toMatchObject([{ name: 'Ada' }]);
+    }
+    expect(await h.kv.get('name/bob')).toBeNull();
+  });
+
+  it('a failed first send, then another name: the first name is given back (AM.34)', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 1);
+    const real = h.kv;
+    let fail = true;
+    h.deps.kv = {
+      get: (k) => real.get(k),
+      create: (k, v) => (fail && k.startsWith('player/') ? Promise.reject(new Error('blobs down')) : real.create(k, v)),
+      replace: (k, v, e) => real.replace(k, v, e),
       delete: (k) => real.delete(k),
       keys: (p) => real.keys(p),
     };
-    const answers = await Promise.all([
-      h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }),
-      h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }),
-    ]);
-    expect(answers.map((a) => a.status).sort()).toEqual([200, 409]);
-    expect((await real.get('name/ada'))?.value).toMatchObject({ player: await sha256Hex(`player:${TOKEN_A}`) });
+    expect((await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A })).status).toBe(503);
+    fail = false;
+    expect((await h.call('POST', '/api/scores', { runId, name: 'Bob', token: TOKEN_A })).status).toBe(200);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    expect(await h.kv.get('name/bob')).not.toBeNull();
   });
 
   it('puts a game on the week it ended in, not the week it was sent', async () => {
@@ -660,8 +735,84 @@ describe('scores', () => {
   });
 });
 
+describe('signed in, with a device not yet merged (review of main, AM.10)', () => {
+  const session = { authorization: 'Bearer good.session.token' };
+  const down = { authorization: 'Bearer down.session.token' };
+
+  async function deviceOnBoard(h: ReturnType<typeof harness>) {
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_A, name: 'Ada' });
+    // The merge on sign-in fails once.
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, down)).status).toBe(503);
+  }
+
+  it('Forget me (and so Delete my account) removes the device’s name and streaks with the account’s', async () => {
+    const h = harness();
+    await deviceOnBoard(h);
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A }, session)).body).toEqual({ forgotten: true, onBoard: true });
+    expect((await h.call('GET', '/api/board?mode=sayings-type')).body.entries).toEqual([]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    expect(await h.kv.keys('player/')).toEqual([]);
+    expect(await h.kv.keys('seen/')).toEqual([]);
+  });
+
+  it('the next signed-in start makes up the failed merge', async () => {
+    const h = harness();
+    await deviceOnBoard(h);
+    await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A }, session);
+    const account = await sha256Hex(`user:${USER_ID}`);
+    expect((await h.kv.get(`player/${account}`))?.value).toMatchObject({ name: 'Ada' });
+    expect(await h.kv.get(`player/${await sha256Hex(`player:${TOKEN_A}`)}`)).toBeNull();
+  });
+
+  it('a signed-in score makes it up too, so the device’s own name is not "someone else’s"', async () => {
+    const h = harness();
+    await deviceOnBoard(h);
+    const runId = (await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A })).body.runId as string;
+    await h.call('POST', '/api/runs/give-up', { runId });
+    const solved = await finishedRun(h, 1, 'texts-type');
+    expect((await h.call('POST', '/api/scores', { runId: solved, token: TOKEN_A, name: 'Ada' }, session)).status).toBe(200);
+  });
+
+  it('a game begun before signing in keeps recording, under the account, after the merge (AM.35)', async () => {
+    const h = harness();
+    const start = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    await h.call('POST', '/api/me', { token: TOKEN_A }, session);
+    await h.call('POST', '/api/runs/guess', { runId: start.body.runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
+    const account = await sha256Hex(`user:${USER_ID}`);
+    expect(((await h.kv.get(`seen/${account}/sayings-type`))?.value as { ids: string[] }).ids).toEqual(['s1', 's2']);
+    expect(await h.kv.keys(`seen/${await sha256Hex(`player:${TOKEN_A}`)}/`)).toEqual([]);
+    // Forget me signed in clears the account's record and the device's forwarding note.
+    await h.call('POST', '/api/forget', { token: TOKEN_A }, session);
+    expect(await h.kv.keys('seen/')).toEqual([]);
+    expect(await h.kv.keys('moved/')).toEqual([]);
+  });
+
+  it('a game put on the board by the device is not counted again by its account (AM.36)', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 2);
+    await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' });
+    const again = await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }, session);
+    expect(again.status).toBe(409);
+    expect(again.body.error).toBe('already-submitted');
+  });
+});
+
+describe('the session token’s shape (review of main, AM.16)', () => {
+  it('refuses a bearer that is not three dot-separated parts, without asking the auth service', async () => {
+    const asked: string[] = [];
+    const h = harness({ verifyUser: async (t) => (asked.push(t), { kind: 'user', id: USER_ID }) });
+    for (const bad of ['any-ten-characters', 'twoparts.onlyhere', 'aa.bb.cc.dd', 'aaa..bbb.ccc', 'aa.bb.c/d=']) {
+      const r = await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: `Bearer ${bad}` });
+      expect(r.status, bad).toBe(401);
+    }
+    expect(asked).toEqual([]);
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer aaa.bbb.cccc' })).status).toBe(200);
+    expect(asked).toEqual(['aaa.bbb.cccc']);
+  });
+});
+
 describe('signed-in players', () => {
-  const session = { authorization: 'Bearer good-session-token' };
+  const session = { authorization: 'Bearer good.session.token' };
 
   it('are their account, not their device', async () => {
     const h = harness();
@@ -705,8 +856,8 @@ describe('signed-in players', () => {
 
   it('get 401 for an expired session and 503 when sign-in cannot be checked', async () => {
     const h = harness();
-    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer expired-session-token' })).body.error).toBe('signed-out');
-    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer down-session-token' })).status).toBe(503);
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer expired.session.token' })).body.error).toBe('signed-out');
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer down.session.token' })).status).toBe(503);
   });
 
   it('get 401 while sign-in is switched off', async () => {
@@ -801,7 +952,7 @@ describe('my data', () => {
   it('does not merge a device into the account, as /api/me does', async () => {
     const h = harness();
     await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), token: TOKEN_A, name: 'Ada' });
-    await h.call('POST', '/api/mine', { token: TOKEN_A }, { authorization: 'Bearer good-session-token' });
+    await h.call('POST', '/api/mine', { token: TOKEN_A }, { authorization: 'Bearer good.session.token' });
     expect(await h.kv.get(`player/${await sha256Hex(`player:${TOKEN_A}`)}`)).not.toBeNull();
   });
 });

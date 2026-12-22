@@ -311,6 +311,53 @@ PManager merges and deploys after the Reviewer.
 - **Checked by hand:** a build with sign-in switched on renders "Sign in with
   Google" and "Email code" with no console error and no request outside the
   page.
-- **Left for later:** `moved/<device>` notes are kept until that device or its
-  account uses Forget me (part of AM.13's retention question).
+- **`moved/<device>` notes** (corrected in the sign-in review's minors, AM.39):
+  each note carries the time of the move; a game follows it only when the
+  note is newer than the game; Forget me removes it signed in or out; the
+  hourly cleanup removes notes on the runs' day rule (two days at most).
 
+
+## 12. After sign-in: the review's minors, AM.39 to AM.44
+
+Sign-in went live with 97af582 (PR #5, merged as 4b90817). The sign-in
+review's minors follow in one branch; PManager merges and deploys after the
+Reviewer.
+
+- **AM.39:** the `moved/<device>` note carries the time of the move
+  (`{ v, to, at }`); a game follows it only when the note is newer than the
+  game; Forget me removes it signed in or out; the hourly cleanup removes
+  notes on the runs' day rule (a note without a readable time goes at once);
+  Download my data shows it (`movedAt`).
+- **AM.40:** `acm:merged` (nothing stored under the browser's code that the
+  account does not hold) is set by any signed-in start that counted under the
+  account (`asAccount` in the start's answer) or score, cleared by a start
+  that fell back to the device; `acm:signed-in` lets a page that opens signed
+  out after a session ended while it was closed start afresh. A saved name
+  goes with a signed-in score only once the server has said it is the
+  account's (`/api/me` or a score); otherwise one more try of the move, then
+  the name form. Delete my account clears the browser's name, streaks and
+  code; sign-out always clears the name and streaks, and the code too when
+  merged. Download my data, signed in before any merge, tries the move first.
+- **AM.41:** sign-out ends the game on screen and clears the last result;
+  each sign-in or sign-out counts up, and the merge's retries and late
+  answers stop when it changes.
+- **AM.42:** the five wordings (Forget me signed out names a sign-in; "while
+  signed in"; what the sign-in service and the browser keep; counted per
+  account when signed in; this file's note on `moved/`).
+- **AM.43:** the wiring moved from `src/main.ts` to `src/boot.ts`, which
+  `test/boot.test.ts` checks (a start made while the sign-in code loads goes
+  with its session; the panel's events reach the game);
+  `e2e/signin.spec.ts` builds the page with the two public values, serves it
+  with the real handler and a stand-in for the auth check, answers
+  auth.hintwise.org inside the test, and runs an emailed code, Google, a
+  start while the sign-in code loads, Delete my account, and an old
+  sign-in's refusal, each under the page's policy. `local-api.ts` (moved out
+  of `vite.config.ts`) serves `/api` for both.
+- **AM.44:** the browser's clock is out of it. Delete my account sends
+  `deleting: true` to `/api/forget`; the function reads the sign-in time
+  from the token (`src/shared/session-age.ts`, after the auth service has
+  accepted the token) and answers 403 `reauth` over 14 minutes by its own
+  clock, before anything is removed. If the platform still refuses after the
+  game's data went (the two servers' clocks over a minute apart), or cannot
+  be reached, the panel says the game's data is removed and the account is
+  not.

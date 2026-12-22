@@ -1,11 +1,15 @@
 /**
  * What this device remembers (localStorage, under "acm:" keys): the random
  * device token that identifies a player who has not signed in, their
- * leaderboard name, their best streak in each mode, and the last mode.
+ * leaderboard name, their best streak in each mode, and the last mode; with
+ * sign-in, whether someone is signed in here and whether everything stored
+ * under the token has moved to their account (sign-in review, AM.40). Those
+ * two are kept between visits, so a page that opens signed out after a
+ * session ended while it was closed still knows to start afresh.
  * A blocked store falls back to memory for the open page.
  */
 import { base64url } from '../shared/b64';
-import { isMode, type Mode } from '../shared/api';
+import { isMode, MODES, type Mode } from '../shared/api';
 
 export interface LocalState {
   /** The device token, made on first use: 32 random bytes, base64url (43 characters). */
@@ -19,6 +23,14 @@ export interface LocalState {
   setLastMode(mode: Mode): void;
   /** Clears the name and streaks, and makes a new token: a new player on the board. */
   forget(): void;
+  /** Clears the name and streaks, and keeps the token. */
+  clearScores(): void;
+  /** Someone signed in on this page and has not been seen signing out. */
+  signedIn(): boolean;
+  setSignedIn(on: boolean): void;
+  /** Nothing is stored under the token that the account does not hold: it moved there, or was removed. */
+  merged(): boolean;
+  setMerged(on: boolean): void;
 }
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -54,6 +66,7 @@ function safe(storage: Store | null): Store {
 }
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+const SCORES = ['name', ...MODES.map((m) => `best:${m}`)];
 
 export function localState(storage: Store | null, random: (n: number) => Uint8Array = (n) => crypto.getRandomValues(new Uint8Array(n))): LocalState {
   const s = safe(storage);
@@ -80,7 +93,14 @@ export function localState(storage: Store | null, random: (n: number) => Uint8Ar
     },
     setLastMode: (mode) => s.setItem(key('mode'), mode),
     forget() {
-      for (const k of ['token', 'name', 'mode', 'best:sayings-type', 'best:sayings-pick', 'best:texts-type', 'best:texts-pick']) s.removeItem(key(k));
+      for (const k of ['token', 'mode', ...SCORES]) s.removeItem(key(k));
     },
+    clearScores() {
+      for (const k of SCORES) s.removeItem(key(k));
+    },
+    signedIn: () => s.getItem(key('signed-in')) === '1',
+    setSignedIn: (on) => (on ? s.setItem(key('signed-in'), '1') : s.removeItem(key('signed-in'))),
+    merged: () => s.getItem(key('merged')) === '1',
+    setMerged: (on) => (on ? s.setItem(key('merged'), '1') : s.removeItem(key('merged'))),
   };
 }

@@ -5,7 +5,8 @@ import { addressPart, OTHER_PER_ADDRESS_HOUR, SCORES_PER_ADDRESS_HOUR, SHARDS, S
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { sha256Hex } from '../netlify/functions/lib/ids';
 import { removeName } from '../netlify/functions/lib/moderate';
-import { answerOf, finishedRun, handle, harness, TEST_PUZZLES, TOKEN_A, TOKEN_B, USER_ID } from './helpers';
+import { GAME_DATA_WINDOW_MS, SIGN_IN_AGAIN_FIRST } from '../src/shared/session-age';
+import { answerOf, finishedRun, handle, harness, sessionSignedIn, TEST_PUZZLES, TOKEN_A, TOKEN_B, USER_ID } from './helpers';
 
 describe('routing', () => {
   it('answers 404 for unknown paths and 405 for the wrong method', async () => {
@@ -944,9 +945,10 @@ describe('my data', () => {
         { mode: 'sayings-type', period: 'all', name: 'Ada', best: 2, at: '2026-12-21T12:00:00.000Z', rank: 1 },
         { mode: 'sayings-type', period: 'week', week: '2026-W52', name: 'Ada', best: 2, at: '2026-12-21T12:00:00.000Z', rank: 1 },
       ],
+      movedAt: null,
     });
     expect(await h.kv.keys('')).toEqual(before);
-    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, shown: {}, entries: [] });
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_B })).body).toEqual({ name: null, best: {}, createdAt: null, updatedAt: null, shown: {}, entries: [], movedAt: null });
   });
 
   it('does not merge a device into the account, as /api/me does', async () => {
@@ -962,5 +964,158 @@ describe('boards', () => {
     const h = harness();
     expect((await h.call('GET', '/api/board')).body.error).toBe('bad-mode');
     expect((await h.call('GET', '/api/board?mode=texts-type&period=year')).body).toEqual({ mode: 'texts-type', period: 'all', entries: [] });
+  });
+});
+
+describe('sign-in review, round 1: the note of moved records (AM.39)', () => {
+  const GOOD = { authorization: 'Bearer good.session.token' };
+  const device = () => sha256Hex(`player:${TOKEN_A}`);
+  const account = () => sha256Hex(`user:${USER_ID}`);
+  const mess = (r: { body: Record<string, unknown> }) => (r.body.puzzle as { mess: string }).mess;
+
+  it('the review’s probe: a signed-out Forget me, then a right answer in the other tab, leaves the account’s record alone', async () => {
+    const h = harness();
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD); // the device's record moves to the account, and the note is left
+    const before = (await h.kv.get(`seen/${await account()}/sayings-type`))?.value;
+    h.clock.now = new Date('2026-12-21T12:05:00Z');
+    const st = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }); // later, signed out, the same code
+    expect(st.body.asAccount).toBe(false);
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A })).body).toMatchObject({ forgotten: true, onBoard: false });
+    expect(await h.kv.keys('moved/')).toEqual([]);
+    await h.call('POST', '/api/runs/guess', { runId: st.body.runId, guess: answerOf(mess(st)) });
+    expect((await h.kv.get(`seen/${await account()}/sayings-type`))?.value).toEqual(before);
+    expect(await h.kv.keys(`seen/${await device()}/`)).toEqual([]);
+  });
+
+  it('a note older than the game is not followed, even where it is still kept', async () => {
+    const h = harness();
+    await h.kv.create(`moved/${await device()}`, { v: 1, to: await account(), at: '2026-12-21T11:00:00.000Z' });
+    await h.kv.create(`seen/${await account()}/sayings-type`, { v: 1, ids: ['s3'] });
+    const st = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }); // 12:00, after the note
+    await h.kv.delete(`seen/${await device()}/sayings-type`);
+    await h.call('POST', '/api/runs/guess', { runId: st.body.runId, guess: answerOf(mess(st)) });
+    expect((await h.kv.get(`seen/${await account()}/sayings-type`))?.value).toEqual({ v: 1, ids: ['s3'] });
+  });
+
+  it('a note with no date, as written before this fix, is not followed', async () => {
+    const h = harness();
+    const st = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    await h.kv.create(`seen/${await account()}/sayings-type`, { v: 1, ids: ['s3'] });
+    await h.kv.delete(`seen/${await device()}/sayings-type`);
+    await h.kv.create(`moved/${await device()}`, { v: 1, to: await account() });
+    await h.call('POST', '/api/runs/guess', { runId: st.body.runId, guess: answerOf(mess(st)) });
+    expect((await h.kv.get(`seen/${await account()}/sayings-type`))?.value).toEqual({ v: 1, ids: ['s3'] });
+  });
+
+  it('a second merge into the same account dates the note afresh, so a game begun between the two follows it', async () => {
+    const h = harness();
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD); // 12:00
+    h.clock.now = new Date('2026-12-21T13:00:00Z');
+    const st = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }); // signed out at 13:00
+    h.clock.now = new Date('2026-12-21T13:05:00Z');
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD); // signed in again in another tab
+    expect((await h.kv.get(`moved/${await device()}`))?.value).toEqual({ v: 1, to: await account(), at: '2026-12-21T13:05:00.000Z' });
+    const r = await h.call('POST', '/api/runs/guess', { runId: st.body.runId, guess: answerOf(mess(st)) });
+    const next = TEST_PUZZLES.find((p) => p.mess === (r.body.next as { mess: string }).mess)!.id;
+    expect(((await h.kv.get(`seen/${await account()}/sayings-type`))?.value as { ids: string[] }).ids).toContain(next);
+  });
+
+  it('Forget me removes the note signed out, and signed in from this browser', async () => {
+    for (const headers of [{}, GOOD]) {
+      const h = harness();
+      await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+      await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+      expect(await h.kv.keys('moved/')).toHaveLength(1);
+      await h.call('POST', '/api/forget', { token: TOKEN_A }, headers);
+      expect(await h.kv.keys('moved/')).toEqual([]);
+    }
+  });
+
+  it('Download my data says when this browser’s records moved, signed out or in', async () => {
+    const h = harness();
+    await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_A })).body.movedAt).toBe('2026-12-21T12:00:00.000Z');
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_A }, GOOD)).body.movedAt).toBe('2026-12-21T12:00:00.000Z');
+    expect((await h.call('POST', '/api/mine', { token: TOKEN_B }, GOOD)).body.movedAt).toBeNull();
+    expect((await h.call('POST', '/api/mine', {}, GOOD)).body.movedAt).toBeNull();
+  });
+});
+
+describe('sign-in review, round 1: who a start counts under (AM.40)', () => {
+  it('says whether the run counts under the account', async () => {
+    const h = harness();
+    expect((await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A })).body.asAccount).toBe(false);
+    expect((await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }, { authorization: 'Bearer good.session.token' })).body.asAccount).toBe(true);
+    // The sign-in could not be checked: the run is the device's, and the page must keep its code.
+    expect((await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }, { authorization: 'Bearer down.session.token' })).body.asAccount).toBe(false);
+  });
+});
+
+describe('sign-in review, round 1: Delete my account judged on the function’s clock (AM.44)', () => {
+  const bearer = (minutesAgo: number) => ({ authorization: `Bearer ${sessionSignedIn(minutesAgo)}` });
+
+  async function onBoard(h: ReturnType<typeof harness>) {
+    const runId = await finishedRun(h, 1);
+    expect((await h.call('POST', '/api/scores', { runId, token: TOKEN_A, name: 'Ada' }, bearer(1))).status).toBe(200);
+  }
+
+  it.each([
+    [1, 200],
+    [13.9, 200],
+    [14.1, 403],
+    [15, 403],
+    [60 * 24, 403],
+  ])('a sign-in %s minutes old by the function’s clock: %s', async (minutes, status) => {
+    const h = harness();
+    await onBoard(h);
+    const r = await h.call('POST', '/api/forget', { token: TOKEN_A, deleting: true }, bearer(minutes));
+    expect(r.status).toBe(status);
+    const board = (await h.call('GET', '/api/board?mode=sayings-type')).body.entries as unknown[];
+    if (status === 200) {
+      expect(r.body).toMatchObject({ forgotten: true, onBoard: true });
+      expect(board).toEqual([]);
+    } else {
+      expect(r.body).toEqual({ error: 'reauth', message: SIGN_IN_AGAIN_FIRST });
+      // Nothing was touched.
+      expect(board).toHaveLength(1);
+      expect(await h.kv.get('name/ada')).not.toBeNull();
+    }
+  });
+
+  it('ends no game when it refuses', async () => {
+    const h = harness();
+    const runId = (await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A }, bearer(1))).body.runId as string;
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A, runId, deleting: true }, bearer(20))).status).toBe(403);
+    expect((await h.call('POST', '/api/runs/give-up', { runId })).status).toBe(200);
+  });
+
+  it('refuses a sign-in whose time cannot be read', async () => {
+    const h = harness();
+    await onBoard(h);
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A, deleting: true }, { authorization: 'Bearer good.session.token' })).body.error).toBe('reauth');
+  });
+
+  it('uses the function’s clock, not one the browser could send', async () => {
+    const h = harness();
+    await onBoard(h);
+    h.clock.now = new Date(h.clock.now.getTime() + GAME_DATA_WINDOW_MS);
+    // Signed in 1 minute before the harness's start, which the function's clock now puts 15 minutes ago.
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A, deleting: true, now: Date.parse('2026-12-21T12:00:00Z') }, bearer(1))).status).toBe(403);
+  });
+
+  it('holds 14 minutes, one inside the platform’s 15', () => {
+    expect(GAME_DATA_WINDOW_MS).toBe(15 * 60_000 - 60_000);
+  });
+
+  it('leaves Forget me itself as it was: no age needed without `deleting`, and none signed out', async () => {
+    const h = harness();
+    await onBoard(h);
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A }, bearer(60))).body).toMatchObject({ forgotten: true, onBoard: true });
+    const g = harness();
+    await g.call('POST', '/api/scores', { runId: await finishedRun(g, 1), token: TOKEN_A, name: 'Ada' });
+    expect((await g.call('POST', '/api/forget', { token: TOKEN_A, deleting: true })).body).toMatchObject({ forgotten: true, onBoard: true });
   });
 });

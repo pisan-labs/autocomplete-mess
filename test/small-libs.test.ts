@@ -166,7 +166,7 @@ describe('cleanup', () => {
     const drop = ['run/20261219/c', 'rate/2026122111/start-address/y', 'salt/2026122111', 'board/texts-pick/week/2026-W49'];
     for (const k of [...keep, ...drop]) await kv.create(k, {});
     const done = await cleanup(kv, new Date('2026-12-21T12:30:00Z'));
-    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, left: 0, unlisted: [] });
+    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, notes: 0, left: 0, unlisted: [] });
     expect((await kv.keys('')).sort()).toEqual([...keep].sort());
     expect(KEEP_WEEKS).toBe(2);
   });
@@ -194,7 +194,34 @@ describe('cleanup', () => {
     expect(await kv.get('salt/2026122100')).toBeNull();
     expect(done.left).toBeGreaterThan(0);
     // No listing starts after the budget, and the log can say which were not reached.
-    expect(done.unlisted).toEqual(['board/', 'run/']);
+    expect(done.unlisted).toEqual(['board/', 'run/', 'moved/']);
+  });
+
+  // Sign-in review, AM.39: the note that a browser's records moved to an account was kept for ever.
+  it('removes a note of moved records on the runs’ day rule, and one it cannot read', async () => {
+    const kv = new MemoryKV();
+    await kv.create('moved/today', { v: 1, to: 'a', at: '2026-12-21T00:10:00.000Z' });
+    await kv.create('moved/yesterday', { v: 1, to: 'a', at: '2026-12-20T23:59:00.000Z' });
+    await kv.create('moved/before', { v: 1, to: 'a', at: '2026-12-19T23:59:00.000Z' });
+    await kv.create('moved/undated', { v: 1, to: 'a' });
+    await kv.create('moved/garbled', { v: 1, to: 'a', at: 'soon' });
+    await kv.create('run/20261219/r', {});
+    const done = await cleanup(kv, new Date('2026-12-21T12:00:00Z'));
+    expect(done.notes).toBe(3);
+    expect((await kv.keys('moved/')).sort()).toEqual(['moved/today', 'moved/yesterday']);
+    // A game begun before a kept note is kept as well, and one older than a removed note is gone with it.
+    expect(await kv.keys('run/')).toEqual([]);
+  });
+
+  it('reads notes in batches and stops at the time budget too', async () => {
+    const kv = new MemoryKV();
+    for (let i = 0; i < 60; i++) await kv.create(`moved/d${i}`, { v: 1, to: 'a', at: '2026-12-01T00:00:00.000Z' });
+    let reads = 0;
+    const counting: KV = { get: async (k) => (reads++, kv.get(k)), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), keys: (p) => kv.keys(p), delete: (k) => kv.delete(k) };
+    const done = await cleanup(counting, new Date('2026-12-21T12:00:00Z'), () => (reads >= BATCH ? BUDGET_MS + 1 : 0));
+    expect(reads).toBe(BATCH);
+    expect(done.notes).toBe(BATCH);
+    expect(done.left).toBe(60 - BATCH);
   });
 
   it('is scheduled every hour, which the page’s "within about an hour" depends on', () => {

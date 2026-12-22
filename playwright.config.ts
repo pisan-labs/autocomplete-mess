@@ -2,7 +2,8 @@ import { defineConfig } from '@playwright/test';
 
 // The walkthrough runs against the production build (`vite preview`), so the
 // CSP meta tag is enforced. /api is the real handler on a store in memory
-// (vite.config.ts localApi): nothing reaches Netlify.
+// (local-api.ts): nothing reaches Netlify. e2e/signin.spec.ts builds and
+// serves its own copy, with sign-in drawn, on port 4174.
 export default defineConfig({
   testDir: 'e2e',
   timeout: 30_000,

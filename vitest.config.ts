@@ -13,8 +13,9 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text'],
       include: ['src/**/*.ts', 'netlify/functions/lib/**/*.ts'],
-      // src/main.ts only boots the page; the .mts files only wire the Netlify
-      // runtime to lib/. They are exercised by the Playwright walkthrough.
+      // src/main.ts only hands src/boot.ts the real parts (boot.ts, the wiring,
+      // is unit tested: test/boot.test.ts); the .mts files only wire the
+      // Netlify runtime to lib/. Playwright runs both (e2e/).
       exclude: ['src/main.ts', 'src/**/*.d.ts'],
       thresholds: { statements: 85, branches: 85, functions: 85, lines: 85 },
     },

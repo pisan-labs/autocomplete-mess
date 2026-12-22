@@ -8,7 +8,7 @@
  * Everything a player or another player typed is set as textContent, never
  * as HTML.
  */
-import { MODES, isMode, modeOf, type BoardEntry, type Deck, type GuessResponse, type Mode, type Period, type PuzzleView, type ScoreResult, type Style } from './shared/api';
+import { MODES, isMode, modeOf, type BoardEntry, type Deck, type ForgetResult, type GuessResponse, type Mode, type Period, type PuzzleView, type ScoreResult, type Style } from './shared/api';
 import { cleanName, nameProblem } from './shared/name';
 import { ApiError, type Api, type Identity } from './lib/api';
 import type { LocalState } from './lib/local';
@@ -26,6 +26,8 @@ export interface AppDeps {
   download?: (filename: string, text: string) => void;
   /** Waits before a retry; the real clock unless a test gives one. */
   wait?: (ms: number) => Promise<void>;
+  /** HintWise sign-in is offered on this page (its controls are drawn), so the page may mention it. */
+  signInOffered?: () => boolean;
 }
 
 /** Waits before each retry of the merge at sign-in (/api/me). */
@@ -70,13 +72,26 @@ export interface AppHandle {
   /** Resolves when the board shown has loaded (tests wait on it). */
   boardReady(): Promise<void>;
   /**
-   * Optional sign-in (src/signin.ts) calls this. Signed in: the account's
-   * name and best streaks come from the server, which first moves this
-   * device's streaks to the account (tried again if it fails). Signed out:
-   * the device starts afresh only when that move was made; otherwise it keeps
-   * its code, so its records stay its own and reachable (review, AM.10).
+   * Optional sign-in (src/signin.ts) calls this, once per sign-in and at
+   * each sign-out; `atOpen` for the state the page opened in. Signed in: the
+   * account's name and best streaks come from the server, which first moves
+   * this device's streaks to the account (tried again if it fails, and made
+   * up by any signed-in start or score). Signed out: the game on screen ends,
+   * the browser forgets the name and streaks, and its code too when
+   * everything under it moved; otherwise it keeps the code, so its records
+   * stay its own and reachable (review, AM.10; sign-in review, AM.40, AM.41).
+   * A page that opens signed out does this only if someone was signed in
+   * here when it last closed.
    */
-  signedInChanged(signedIn: boolean): Promise<void>;
+  signedInChanged(signedIn: boolean, atOpen?: boolean): Promise<void>;
+  /**
+   * Delete my account calls this first (src/signin.ts): removes this
+   * player's names and streaks, account and browser, with their session.
+   * 'reauth' when the game's server finds the sign-in too old for the
+   * platform to delete the account, and nothing was removed (AM.44). Throws
+   * when it could not be done.
+   */
+  forgetForDeletion(session: string): Promise<'removed' | 'reauth'>;
 }
 
 export function mountApp(doc: Document, deps: AppDeps): AppHandle {
@@ -201,7 +216,10 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.choices.replaceChildren();
     setBusy(true);
     try {
-      const r = await deps.api.start(mode, await identity());
+      const who = await identity();
+      const r = await deps.api.start(mode, who);
+      // Signed in, the server moves this browser's records to the account first, unless it could not check the sign-in (AM.40).
+      if (who.session) deps.local.setMerged(r.asAccount === true);
       runId = r.runId;
       streak = 0;
       ui.playTitle.textContent = MODE_LABEL[mode];
@@ -286,12 +304,25 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
       ui.nameStatus.textContent = 'Solve at least one sentence to get on the board.';
       return;
     }
-    const saved = deps.local.name();
+    const saved = await nameToSend();
     if (saved) {
       await submitScore(finishedRun, saved);
     } else {
       ui.nameForm.hidden = false;
     }
+  }
+
+  /**
+   * The saved name, when it can go with the score unasked. Signed in before
+   * this browser's records reached the account, it may be the browser's name
+   * and not the account's: one more try of the move, and if that fails the
+   * player chooses, so no account is renamed unasked (AM.40).
+   */
+  async function nameToSend(): Promise<string | null> {
+    if (!deps.local.name()) return null;
+    if (nameIsAccounts || !(await identity()).session) return deps.local.name();
+    await mergeOnce(epoch);
+    return nameIsAccounts ? deps.local.name() : null;
   }
 
   async function submitScore(id: string, raw: string) {
@@ -307,7 +338,13 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.nameStatus.textContent = 'Adding you to the board…';
     for (const b of ui.nameForm.querySelectorAll('button')) b.disabled = true;
     try {
-      const r = await deps.api.score(id, cleanName(raw), await identity());
+      const who = await identity();
+      const r = await deps.api.score(id, cleanName(raw), who);
+      // A signed-in score moves this browser's records to the account first, and the name is the account's now (AM.40).
+      if (who.session) {
+        deps.local.setMerged(true);
+        nameIsAccounts = true;
+      }
       deps.local.setName(r.name);
       if (r.best > deps.local.best(r.mode)) deps.local.setBest(r.mode, r.best);
       ui.nameForm.hidden = true;
@@ -387,7 +424,12 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.forgetStatus.className = 'status';
     ui.forgetStatus.textContent = 'Getting your data…';
     try {
-      const who = await identity();
+      let who = await identity();
+      // Download my data never moves anything; signed in, the move is tried first, so the account's file holds the browser's too (AM.40).
+      if (who.session && !deps.local.merged()) {
+        await mergeOnce(epoch);
+        who = await identity();
+      }
       const mine = await deps.api.mine(who);
       const data = {
         app: 'Autocomplete Mess',
@@ -410,9 +452,15 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
           setAt: e.at,
           place: e.rank,
         })),
+        movedToAccount: mine.movedAt
+          ? {
+              about: 'When this browser’s name, streaks and sentences moved to a HintWise account. The note is kept two days at most, so a game open at that moment goes on counting.',
+              at: mine.movedAt,
+            }
+          : null,
       };
       (deps.download ?? ((f, t) => saveFile(doc, f, t)))('autocomplete-mess-my-data.json', `${JSON.stringify(data, null, 2)}\n`);
-      const stored = mine.name || Object.keys(mine.shown).length > 0;
+      const stored = mine.name || Object.keys(mine.shown).length > 0 || mine.movedAt;
       ui.forgetStatus.textContent = stored ? 'Downloaded: everything stored for you.' : 'Downloaded. Nothing is stored for you yet.';
     } catch (err) {
       ui.forgetStatus.className = 'status error';
@@ -428,30 +476,55 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.forgetStatus.textContent = 'Removing…';
     // A game on screen ends with it, so it cannot write the record again.
     const open = ui.play.hidden ? null : runId;
-    const elsewhere = 'A name put on the board from another device or browser has to be removed there.';
     try {
       const shown = { mode: boardMode, period };
-      const r = await deps.api.forget(await identity(), open, shown);
+      const who = await identity();
+      const r = await deps.api.forget(who, open, shown);
+      // Signed out, this removes only the browser's own; a name put on the board signed in is the account's (AM.42).
+      const signedInToo = !who.session && deps.signInOffered?.() ? ' If you played signed in, sign in and choose Forget me again.' : '';
+      const elsewhere = `A name put on the board from another device or browser has to be removed there.${signedInToo}`;
       deps.local.forget();
+      deps.local.setMerged(true);
       ui.forgetConfirm.hidden = true;
       ui.forgetStatus.textContent = r.onBoard
         ? 'Done. Your name and streaks are gone from every board, and this device starts fresh.'
         : r.forgotten
           ? `This browser had no name on the board. Its record of sentences shown is removed, and it starts fresh. ${elsewhere}`
           : `Nothing was stored for this browser, so nothing was removed. ${elsewhere}`;
-      if (open) {
-        runId = null;
-        show('setup');
-      }
-      // The board as the server now has it; a cached copy could still show the name.
-      if (r.board && shown.mode === boardMode && shown.period === period) renderBoard(r.board);
-      else void loadBoard(true);
+      afterForget(open, shown, r);
     } catch (err) {
       ui.forgetStatus.className = 'status error';
       ui.forgetStatus.textContent = message(err);
     } finally {
       ui.forgetYes.disabled = false;
     }
+  }
+
+  /** The game on screen has ended; the board shown is redrawn as the server now has it, past any cached copy. */
+  function afterForget(open: string | null, shown: { mode: Mode; period: Period }, r: ForgetResult) {
+    if (open && runId === open) {
+      runId = null;
+      show('setup');
+    }
+    if (r.board && shown.mode === boardMode && shown.period === period) renderBoard(r.board);
+    else void loadBoard(true);
+  }
+
+  async function forgetForDeletion(session: string): Promise<'removed' | 'reauth'> {
+    const open = ui.play.hidden ? null : runId;
+    const shown = { mode: boardMode, period };
+    let r: ForgetResult;
+    try {
+      r = await deps.api.forget({ token: deps.local.token(), session }, open, shown, true);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'reauth') return 'reauth';
+      throw err;
+    }
+    // The account and this browser are both forgotten on the server; the browser forgets them too (AM.40).
+    deps.local.forget();
+    deps.local.setMerged(true);
+    afterForget(open, shown, r);
+    return 'removed';
   }
 
   // Wiring.
@@ -504,38 +577,75 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
   ui.forgetYes.addEventListener('click', () => void forget());
   ui.exportData.addEventListener('click', () => void exportData());
 
-  // The device's records moved to the account in this sign-in (the server answered /api/me).
-  let merged = false;
+  // Each sign-in and sign-out counts up, so work begun for one person stops when another arrives (AM.41).
+  let epoch = 0;
+  // Signed in: the saved name is the account's, as the server last said (/api/me or a score), not one this browser
+  // had before signing in (AM.40). A start moves the records but does not say the account's name.
+  let nameIsAccounts = false;
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
-  async function signedInChanged(signedIn: boolean) {
+  /** One try of the move at sign-in (/api/me): the account's name and best streaks, once this browser's have joined them. */
+  async function mergeOnce(asked: number): Promise<void> {
+    try {
+      const me = await deps.api.me(await identity());
+      // Someone signed out or in while it was asked: the answer is not theirs.
+      if (asked !== epoch) return;
+      deps.local.setMerged(true);
+      nameIsAccounts = true;
+      if (me.name) deps.local.setName(me.name);
+      else deps.local.clearName();
+      for (const m of MODES) {
+        const best = me.best[m];
+        if (best !== undefined && best > deps.local.best(m)) deps.local.setBest(m, best);
+      }
+    } catch {
+      // Tried again; and every signed-in start or score that sends this device's code makes the move too.
+    }
+  }
+
+  /** At sign-out the game on screen ends, and nothing of the last person's stays up (AM.41). */
+  function clearScreen() {
+    runId = null;
+    streak = 0;
+    ui.mess.textContent = '';
+    ui.choices.replaceChildren();
+    ui.feedback.textContent = '';
+    ui.nameStatus.textContent = '';
+    ui.overAnswer.textContent = '';
+    ui.overMess.textContent = '';
+    ui.overStreak.textContent = '';
+    ui.nameForm.hidden = true;
+    setBusy(false);
+    show('setup');
+  }
+
+  async function signedInChanged(signedIn: boolean, atOpen = false) {
+    const mine = ++epoch;
+    nameIsAccounts = false;
     if (!signedIn) {
-      // Throwing the code away strands whatever is still stored under it, so only a merged device starts afresh.
-      if (merged) deps.local.forget();
-      merged = false;
+      // A page that opens signed out has nothing to undo, unless someone was signed in here when it closed.
+      if (atOpen && !deps.local.signedIn()) return;
+      deps.local.setSignedIn(false);
+      clearScreen();
+      // The name and streaks were the account's. Throwing the code away strands whatever is still stored
+      // under it, so it goes only when everything under it moved (AM.10, AM.40).
+      if (deps.local.merged()) deps.local.forget();
+      else deps.local.clearScores();
+      deps.local.setMerged(false);
       void loadBoard();
       return;
     }
-    merged = false;
-    for (let attempt = 0; attempt <= MERGE_RETRY_MS.length && !merged; attempt++) {
+    deps.local.setSignedIn(true);
+    deps.local.setMerged(false);
+    for (let attempt = 0; attempt <= MERGE_RETRY_MS.length && !deps.local.merged(); attempt++) {
       if (attempt > 0) await wait(MERGE_RETRY_MS[attempt - 1]);
-      try {
-        const me = await deps.api.me(await identity());
-        merged = true;
-        if (me.name) deps.local.setName(me.name);
-        else deps.local.clearName();
-        for (const m of MODES) {
-          const best = me.best[m];
-          if (best !== undefined && best > deps.local.best(m)) deps.local.setBest(m, best);
-        }
-      } catch {
-        // Tried again; and every signed-in start or score that sends this device's code makes the move too.
-      }
+      if (mine !== epoch) return;
+      await mergeOnce(mine);
     }
-    void loadBoard();
+    if (mine === epoch) void loadBoard();
   }
 
   void loadBoard();
-  return { boardReady: () => boardLoad, signedInChanged };
+  return { boardReady: () => boardLoad, signedInChanged, forgetForDeletion };
 }
 

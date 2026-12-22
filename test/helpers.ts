@@ -38,9 +38,27 @@ export function answerOf(mess: string): string {
   return p.answer;
 }
 
-/** Signed-in users for tests: the session "good.session.token" is USER_ID. */
+/** The harness's clock when a test sets none. */
+export const HARNESS_NOW = new Date('2026-12-21T12:00:00Z');
+
+const b64url = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const payloadOf = (token: string): { sub?: unknown } | null => {
+  try {
+    return JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as { sub?: unknown };
+  } catch {
+    return null;
+  }
+};
+
+/** A session for USER_ID shaped as the auth service makes one, signed in `minutesAgo` before `now` (amr, as delete-account reads it). */
+export function sessionSignedIn(minutesAgo: number, now: Date = HARNESS_NOW): string {
+  const timestamp = Math.floor((now.getTime() - minutesAgo * 60_000) / 1000);
+  return `${b64url({ alg: 'HS256', typ: 'JWT' })}.${b64url({ sub: USER_ID, amr: [{ method: 'otp', timestamp }] })}.signature`;
+}
+
+/** Signed-in users for tests: the session "good.session.token", or one from sessionSignedIn, is USER_ID. */
 export const fakeVerify: VerifyUser = async (token) => {
-  if (token === 'good.session.token') return { kind: 'user', id: USER_ID };
+  if (token === 'good.session.token' || payloadOf(token)?.sub === USER_ID) return { kind: 'user', id: USER_ID };
   if (token === 'down.session.token') return { kind: 'unavailable', why: 'test' };
   return { kind: 'signed-out' };
 };
@@ -54,7 +72,7 @@ export interface Harness {
 
 export function harness(over: Partial<Deps> = {}): Harness {
   const kv = new MemoryKV();
-  const clock = { now: new Date('2026-12-21T12:00:00Z') };
+  const clock = { now: new Date(HARNESS_NOW) };
   let n = 0;
   const deps: Deps = {
     kv,

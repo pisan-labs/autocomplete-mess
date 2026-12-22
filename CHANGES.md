@@ -31,3 +31,5 @@
 2026-12-22 [code] AM.10: signed-in writes merge the device first; Forget me signed in removes the device's records too; moved/<device> keeps a pre-sign-in game recording; the page retries /api/me and keeps its code unless merged.
 2026-12-22 [code] AM.16: the page's session waits for the sign-in code; a bearer not shaped like a JWT gets 401 without an auth call. AM.15 point 1: no game data removed when the sign-in is over 14 minutes old.
 2026-12-22 [code] AM.33, AM.34 fixed (details after release); AM.35 record written before the run at a start; AM.36 tests; AM.37 wordings.
+2026-12-22 [decision] Owner, in PManager's session: "Deploy asap with login" and "Do the full fix afterwards"; AM.15 point 2 as option (ii) for now: the page says a deletion from another HintWise app does not reach this game.
+2026-12-22 [code] Sign-in switched on (SIGN_IN_ENABLED = true) with AM.10 and AM.16; DEPLOY.md's "Turning on sign-in" and the privacy text updated. PManager merges and deploys after the Reviewer.

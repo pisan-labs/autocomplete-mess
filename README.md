@@ -36,9 +36,11 @@ no head start.
 - **Your leaderboard name and your best streak in each game.** Only the name
   is shown.
 - **Which entry is yours:** a random code your browser keeps. If you sign in
-  with your HintWise account (once sign-in is switched on), the account is
+  with your HintWise account, the account is
   used instead, so your name and streaks follow you to any device. The board
-  never shows your email.
+  never shows your email. Deleting your HintWise account from another
+  HintWise app does not reach this game: remove your name and streaks here
+  first, with Forget me or this game's Delete my account.
 - **Games:** which sentences you have seen and your streak, kept on the
   server so that answers never reach your browser early, and, once a game is
   on the board, the name it went under and the one before. Games, finished

@@ -275,8 +275,11 @@ eleven minors, AM.22 to AM.32. All are addressed on the branch:
 ## 11. Before sign-in: AM.10, AM.16, AM.15 (point 1), AM.33 to AM.37
 
 Asked for by PManager on the owner's question about Google sign-in (22
-December). Sign-in stays off on this branch (`SIGN_IN_ENABLED = false`); the
-switch is one line, after a review and on the owner's word.
+December). Then the owner wrote in PManager's session: "Deploy asap with
+login" and "Do the full fix afterwards", so this branch also switches sign-in
+on (`SIGN_IN_ENABLED = true`) and says on the page that a deletion started in
+another HintWise app does not reach this game (AM.15, point 2, option (ii)).
+PManager merges and deploys after the Reviewer.
 
 - **AM.10:** every signed-in call that writes and sends this device's code
   moves the device's records to the account first, so a merge that failed at
@@ -292,8 +295,10 @@ switch is one line, after a review and on the owner's word.
   sign-in is under 14 minutes old (the platform asks for 15, read from the
   token's `amr` as the platform reads it); otherwise it leaves everything and
   lets the platform ask the player to sign in again. **Point 2** (a deletion
-  started in another HintWise app does not reach this app's store) is the
-  owner's decision, which PManager has asked for.
+  started in another HintWise app does not reach this app's store): the
+  owner chose to say so plainly for now (the page's "What is stored" and the
+  README), with the platform calling this app's forget address to follow as a
+  platform change.
 - **AM.33, AM.34 (minor):** fixed; details after release.
 - **AM.35:** at a start the record is written before the run, and a failure is
   a plain 503.
@@ -303,9 +308,9 @@ switch is one line, after a review and on the owner's word.
 - **AM.37:** the README's "Games" line names the names a scored game keeps;
   the counted requests are named; the page says Forget me ends the game on
   screen.
-- **Checked by hand:** a build with sign-in switched on (in a scratch folder,
-  not committed) renders "Sign in with Google" and "Email code" with no
-  console error and no request outside the page.
+- **Checked by hand:** a build with sign-in switched on renders "Sign in with
+  Google" and "Email code" with no console error and no request outside the
+  page.
 - **Left for later:** `moved/<device>` notes are kept until that device or its
   account uses Forget me (part of AM.13's retention question).
 

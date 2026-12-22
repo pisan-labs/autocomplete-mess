@@ -38,10 +38,10 @@ export function answerOf(mess: string): string {
   return p.answer;
 }
 
-/** Signed-in users for tests: the session "good-session-token" is USER_ID. */
+/** Signed-in users for tests: the session "good.session.token" is USER_ID. */
 export const fakeVerify: VerifyUser = async (token) => {
-  if (token === 'good-session-token') return { kind: 'user', id: USER_ID };
-  if (token === 'down-session-token') return { kind: 'unavailable', why: 'test' };
+  if (token === 'good.session.token') return { kind: 'user', id: USER_ID };
+  if (token === 'down.session.token') return { kind: 'unavailable', why: 'test' };
   return { kind: 'signed-out' };
 };
 

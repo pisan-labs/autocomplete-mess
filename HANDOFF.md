@@ -225,10 +225,9 @@ the details.
   (the owner was asked; this was the recommendation). Pick it's wrong choices
   are now made by `npm run decoys` and stored in `data/*.json` (data/README.md).
   Weekly boards are kept two weeks, not eight (only this week's is shown).
-- **Still open, before sign-in is switched on:** AM.10 (a device not merged
-  into the account at sign-in), AM.15 (Delete my account: a decision for the
-  owner and PManager), AM.16 (the moments before the sign-in code loads; a
-  bearer of the wrong shape).
+- **Before sign-in is switched on:** AM.10, AM.16 and AM.15's first point are
+  fixed on the branch after #4 (section 11); AM.15's second point is the
+  owner's decision.
 - **Still open, for a decision:** AM.13, how long unused records (a name,
   streaks, sentences shown) are kept; the recommendation is twelve months, said
   on the page.
@@ -272,4 +271,41 @@ eleven minors, AM.22 to AM.32. All are addressed on the branch:
   reserved when a score failed before the record was written and the player
   then used Forget me; AM.6's look-alikes beyond Latin, Cyrillic and Greek
   (`admın`, `ɑdmin`) and a name key that does not fold them.
+
+## 11. Before sign-in: AM.10, AM.16, AM.15 (point 1), AM.33 to AM.37
+
+Asked for by PManager on the owner's question about Google sign-in (22
+December). Sign-in stays off on this branch (`SIGN_IN_ENABLED = false`); the
+switch is one line, after a review and on the owner's word.
+
+- **AM.10:** every signed-in call that writes and sends this device's code
+  moves the device's records to the account first, so a merge that failed at
+  sign-in is made up at the next start or score; Forget me signed in (and so
+  Delete my account) removes the device's records with the account's; a game
+  begun before signing in keeps recording, under the account (the merge leaves
+  `moved/<device>`); the page tries `/api/me` again after 1 and 3 seconds, and
+  at sign-out keeps the device's code unless the merge succeeded.
+- **AM.16:** the page's session waits for the sign-in code to load
+  (`src/lib/session.ts`); a bearer that is not three dot-separated base64url
+  parts answers 401 without a call to the auth service.
+- **AM.15, point 1:** Delete my account removes the game's data only when the
+  sign-in is under 14 minutes old (the platform asks for 15, read from the
+  token's `amr` as the platform reads it); otherwise it leaves everything and
+  lets the platform ask the player to sign in again. **Point 2** (a deletion
+  started in another HintWise app does not reach this app's store) is the
+  owner's decision, which PManager has asked for.
+- **AM.33, AM.34 (minor):** fixed; details after release.
+- **AM.35:** at a start the record is written before the run, and a failure is
+  a plain 503.
+- **AM.36:** tests for a level's restart at a right answer and for a game put
+  on the board by someone else; the AM.23 test is ordered by promises and the
+  sends told apart by their async context, not by the clock.
+- **AM.37:** the README's "Games" line names the names a scored game keeps;
+  the counted requests are named; the page says Forget me ends the game on
+  screen.
+- **Checked by hand:** a build with sign-in switched on (in a scratch folder,
+  not committed) renders "Sign in with Google" and "Email code" with no
+  console error and no request outside the page.
+- **Left for later:** `moved/<device>` notes are kept until that device or its
+  account uses Forget me (part of AM.13's retention question).
 

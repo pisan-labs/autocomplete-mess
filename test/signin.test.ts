@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthCallback } from '../src/lib/auth';
-import { deletingFetch, GAME_DATA_NOT_REMOVED, startSignIn, type SignInDeps } from '../src/signin';
+import { deletingFetch, GAME_DATA_NOT_REMOVED, GAME_DATA_WINDOW_MS, signedInAt, startSignIn, type SignInDeps } from '../src/signin';
+import { sessionFrom } from '../src/lib/session';
 import { CSP, cspFor, FOOTER_STYLE_CSP, GOOGLE_G_STYLE_ATTRS_CSP, SIGN_IN_STYLE_CSP, THEME_INIT_CSP } from '../csp';
 import { SIGN_IN_ENABLED } from '../src/shared/config';
 import { PUBLIC_ANON_KEY } from '../netlify/functions/lib/auth';
@@ -77,6 +78,57 @@ describe('deleting the account', () => {
     expect(send).not.toHaveBeenCalled();
     const noSession = await deletingFetch({ forgetGameData: async () => {} }, send as unknown as typeof fetch)('https://x', { headers: {} });
     expect(noSession.status).toBe(503);
+  });
+});
+
+describe('the sign-in’s age before Delete my account (review of main, AM.15, point 1)', () => {
+  const jwt = (payload: unknown) => `h.${btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}.s`;
+  const now = Date.UTC(2026, 11, 22, 10, 0, 0);
+  const at = (minutesAgo: number) => jwt({ amr: [{ method: 'otp', timestamp: (now - minutesAgo * 60_000) / 1000 }] });
+  const call = (token: string) => ({ method: 'POST', headers: { authorization: `Bearer ${token}` }, body: '{"confirm":"DELETE"}' });
+
+  it('reads the newest sign-in time from the token, as the platform does', () => {
+    expect(signedInAt(at(5))).toBe(now - 5 * 60_000);
+    expect(signedInAt(jwt({ amr: [{ timestamp: 1 }, { timestamp: 2 }] }))).toBe(2_000);
+    expect(signedInAt(jwt({}))).toBeNull();
+    expect(signedInAt('not-a-jwt')).toBeNull();
+    expect(signedInAt('a.%%%.c')).toBeNull();
+  });
+
+  it('removes nothing when the sign-in is too old for the platform to delete the account', async () => {
+    const forget = vi.fn(async () => {});
+    const send = vi.fn(async () => new Response('{"status":"reauth"}', { status: 403 }));
+    const f = deletingFetch({ forgetGameData: forget }, send as unknown as typeof fetch, () => now);
+    expect((await f('https://x', call(at(20)))).status).toBe(403);
+    expect(forget).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes the game’s data first when the sign-in is recent, with a minute to spare', async () => {
+    const order: string[] = [];
+    const send = vi.fn(async () => (order.push('platform'), new Response('{}', { status: 200 })));
+    const f = deletingFetch({ forgetGameData: async () => void order.push('game') }, send as unknown as typeof fetch, () => now);
+    await f('https://x', call(at(GAME_DATA_WINDOW_MS / 60_000 - 1)));
+    expect(order).toEqual(['game', 'platform']);
+    order.length = 0;
+    await f('https://x', call(at(GAME_DATA_WINDOW_MS / 60_000 + 0.5)));
+    expect(order).toEqual(['platform']);
+  });
+});
+
+describe('the session while the sign-in code loads (review of main, AM.16)', () => {
+  it('waits for the sign-in code instead of answering "signed out" at once', async () => {
+    let loaded: (s: { session(): Promise<string | null> }) => void = () => {};
+    const ready = new Promise<{ session(): Promise<string | null> } | null>((r) => (loaded = r));
+    const session = sessionFrom(() => ready);
+    const asked = session();
+    loaded({ session: async () => 'the.session.token' });
+    expect(await asked).toBe('the.session.token');
+  });
+
+  it('counts a sign-in code that fails to load, or is off, as signed out', async () => {
+    expect(await sessionFrom(() => Promise.reject(new Error('offline')))()).toBeNull();
+    expect(await sessionFrom(() => Promise.resolve(null))()).toBeNull();
   });
 });
 

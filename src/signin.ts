@@ -9,7 +9,9 @@
  * someone signs in or out. "Delete my account" first removes the game's own
  * data (its names and streaks live in Netlify Blobs, which the platform's
  * deletion does not reach), then lets the platform delete the account; if
- * the game's data cannot be removed, the account is not deleted.
+ * the game's data cannot be removed, the account is not deleted, and when the
+ * sign-in is too old for the platform to delete the account, the game's data
+ * is left as it is too.
  */
 import type { AuthCallback, mountSignIn as MountSignIn } from './lib/auth';
 
@@ -36,11 +38,42 @@ export interface SignIn {
 export const GAME_DATA_NOT_REMOVED =
   'Your names and streaks in this game could not be removed just now, so your account was not deleted. Please try again.';
 
+/**
+ * When this session's sign-in happened, in ms: the newest amr[].timestamp
+ * in the token, read as the platform's delete-account reads it
+ * (claude-built-apps platform/src/account/delete-service.ts), or null.
+ * Only a hint for the page: the platform checks the token itself.
+ */
+export function signedInAt(token: string): number | null {
+  const part = token.split('.')[1];
+  if (!part) return null;
+  try {
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const payload = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4))) as { amr?: unknown };
+    if (!Array.isArray(payload?.amr)) return null;
+    const ts = payload.amr.map((a) => Number((a as { timestamp?: unknown } | null)?.timestamp)).filter((t) => Number.isFinite(t) && t > 0);
+    return ts.length ? Math.max(...ts) * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The platform deletes an account only for a sign-in from the last 15
+ * minutes. The game removes its data only well inside that (a minute's
+ * margin), so it never removes a player's names and streaks and then
+ * hears "sign in again" (review of main, AM.15, point 1).
+ */
+export const GAME_DATA_WINDOW_MS = 14 * 60 * 1000;
+
 /** The fetch "Delete my account" uses: the game's data first, then the platform. */
-export function deletingFetch(hooks: Pick<SignInHooks, 'forgetGameData'>, send: typeof fetch = (...a) => fetch(...a)): typeof fetch {
+export function deletingFetch(hooks: Pick<SignInHooks, 'forgetGameData'>, send: typeof fetch = (...a) => fetch(...a), now: () => number = Date.now): typeof fetch {
   return async (input, init) => {
     const auth = new Headers(init?.headers).get('authorization') ?? '';
     const session = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
+    const at = session ? signedInAt(session) : null;
+    // An older sign-in: the platform will ask to sign in again and delete nothing, so nothing is removed here either.
+    if (at !== null && now() - at > GAME_DATA_WINDOW_MS) return send(input, init);
     try {
       if (!session) throw new Error('no session');
       await hooks.forgetGameData(session);

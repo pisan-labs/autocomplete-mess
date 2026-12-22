@@ -24,7 +24,12 @@ export interface AppDeps {
   session?: () => Promise<string | null>;
   /** Saves a file for the player (Download my data); a link click by default. */
   download?: (filename: string, text: string) => void;
+  /** Waits before a retry; the real clock unless a test gives one. */
+  wait?: (ms: number) => Promise<void>;
 }
+
+/** Waits before each retry of the merge at sign-in (/api/me). */
+export const MERGE_RETRY_MS = [1_000, 3_000] as const;
 
 function saveFile(doc: Document, filename: string, text: string) {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
@@ -67,8 +72,9 @@ export interface AppHandle {
   /**
    * Optional sign-in (src/signin.ts) calls this. Signed in: the account's
    * name and best streaks come from the server, which first moves this
-   * device's streaks to the account. Signed out: the device starts afresh,
-   * since its streaks now belong to the account.
+   * device's streaks to the account (tried again if it fails). Signed out:
+   * the device starts afresh only when that move was made; otherwise it keeps
+   * its code, so its records stay its own and reachable (review, AM.10).
    */
   signedInChanged(signedIn: boolean): Promise<void>;
 }
@@ -498,23 +504,33 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
   ui.forgetYes.addEventListener('click', () => void forget());
   ui.exportData.addEventListener('click', () => void exportData());
 
+  // The device's records moved to the account in this sign-in (the server answered /api/me).
+  let merged = false;
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
   async function signedInChanged(signedIn: boolean) {
     if (!signedIn) {
-      deps.local.forget();
+      // Throwing the code away strands whatever is still stored under it, so only a merged device starts afresh.
+      if (merged) deps.local.forget();
+      merged = false;
       void loadBoard();
       return;
     }
-    try {
-      const me = await deps.api.me(await identity());
-      if (me.name) deps.local.setName(me.name);
-      else deps.local.clearName();
-      for (const m of MODES) {
-        const best = me.best[m];
-        if (best !== undefined && best > deps.local.best(m)) deps.local.setBest(m, best);
+    merged = false;
+    for (let attempt = 0; attempt <= MERGE_RETRY_MS.length && !merged; attempt++) {
+      if (attempt > 0) await wait(MERGE_RETRY_MS[attempt - 1]);
+      try {
+        const me = await deps.api.me(await identity());
+        merged = true;
+        if (me.name) deps.local.setName(me.name);
+        else deps.local.clearName();
+        for (const m of MODES) {
+          const best = me.best[m];
+          if (best !== undefined && best > deps.local.best(m)) deps.local.setBest(m, best);
+        }
+      } catch {
+        // Tried again; and every signed-in start or score that sends this device's code makes the move too.
       }
-    } catch {
-      // Nothing is lost: the next score sends the session, and the server
-      // knows the account then.
     }
     void loadBoard();
   }

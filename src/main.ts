@@ -4,6 +4,7 @@ import './styles.css';
 import { mountApp } from './app';
 import { httpApi } from './lib/api';
 import { localState } from './lib/local';
+import { sessionFrom } from './lib/session';
 import { SIGN_IN_ENABLED } from './shared/config';
 import type { SignIn } from './signin';
 
@@ -24,21 +25,22 @@ function storage(): Storage | null {
 
 const api = httpApi();
 const local = localState(storage());
-let signIn: SignIn | null = null;
+let signInReady: Promise<SignIn | null> = Promise.resolve(null);
 
 const app = mountApp(document, {
   api,
   local,
   track: (name, props) => window.hintwise?.track?.(name, props),
-  session: async () => (signIn ? signIn.session() : null),
+  // Waits for the sign-in code while it loads (lib/session.ts).
+  session: sessionFrom(() => signInReady),
 });
 
 // Optional HintWise sign-in: its code is fetched only when it is switched on.
 if (SIGN_IN_ENABLED) {
-  void Promise.all([import('./signin'), import('./lib/auth'), import('./lib/supabase')]).then(([s, auth, supa]) => {
+  signInReady = Promise.all([import('./signin'), import('./lib/auth'), import('./lib/supabase')]).then(([s, auth, supa]) => {
     const el = document.getElementById('signin');
-    if (!el) return;
-    signIn = s.startSignIn(
+    if (!el) return null;
+    return s.startSignIn(
       el,
       {
         onChange: (signedIn) => void app.signedInChanged(signedIn),

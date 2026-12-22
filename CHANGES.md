@@ -33,3 +33,4 @@
 2026-12-22 [code] AM.33, AM.34 fixed (details after release); AM.35 record written before the run at a start; AM.36 tests; AM.37 wordings.
 2026-12-22 [decision] Owner, in PManager's session: "Deploy asap with login" and "Do the full fix afterwards"; AM.15 point 2 as option (ii) for now: the page says a deletion from another HintWise app does not reach this game.
 2026-12-22 [code] Sign-in switched on (SIGN_IN_ENABLED = true) with AM.10 and AM.16; DEPLOY.md's "Turning on sign-in" and the privacy text updated. PManager merges and deploys after the Reviewer.
+2026-12-22 [code] AM.38: Delete my account with a sign-in over 14 minutes old, or no readable sign-in time, now answers "sign in again" on the page and asks the platform nothing; the review's table of ages is a test.

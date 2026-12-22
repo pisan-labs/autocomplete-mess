@@ -60,11 +60,16 @@ export function signedInAt(token: string): number | null {
 
 /**
  * The platform deletes an account only for a sign-in from the last 15
- * minutes. The game removes its data only well inside that (a minute's
- * margin), so it never removes a player's names and streaks and then
- * hears "sign in again" (review of main, AM.15, point 1).
+ * minutes, by its own clock. The game goes ahead only well inside that (a
+ * minute's margin for the two clocks); for an older sign-in, or one whose
+ * time it cannot read, it asks the player to sign in again itself and sends
+ * nothing on, so neither the game's data nor the account goes without the
+ * other (review of main, AM.15, point 1; sign-in review, AM.38).
  */
 export const GAME_DATA_WINDOW_MS = 14 * 60 * 1000;
+
+/** The platform's own words for an old sign-in (delete-service.ts REAUTH), so the panel shows them as it always does. */
+export const SIGN_IN_AGAIN_FIRST = 'For your safety, sign in again, then delete your account within 15 minutes.';
 
 /** The fetch "Delete my account" uses: the game's data first, then the platform. */
 export function deletingFetch(hooks: Pick<SignInHooks, 'forgetGameData'>, send: typeof fetch = (...a) => fetch(...a), now: () => number = Date.now): typeof fetch {
@@ -72,8 +77,13 @@ export function deletingFetch(hooks: Pick<SignInHooks, 'forgetGameData'>, send: 
     const auth = new Headers(init?.headers).get('authorization') ?? '';
     const session = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
     const at = session ? signedInAt(session) : null;
-    // An older sign-in: the platform will ask to sign in again and delete nothing, so nothing is removed here either.
-    if (at !== null && now() - at > GAME_DATA_WINDOW_MS) return send(input, init);
+    // Too old, or no readable time: refuse here, as the platform would, and ask the platform nothing.
+    if (session && (at === null || now() - at > GAME_DATA_WINDOW_MS)) {
+      return new Response(JSON.stringify({ status: 'reauth', message: SIGN_IN_AGAIN_FIRST }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
     try {
       if (!session) throw new Error('no session');
       await hooks.forgetGameData(session);

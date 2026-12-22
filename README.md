@@ -48,6 +48,10 @@ no head start.
   or not, are deleted after two days. What you type as guesses is not kept.
 - **Sentences you have been shown** in each game, so your next game gives you
   new ones.
+- **How long:** your name, best streaks, board entries and the record of
+  sentences you have been shown are deleted 12 months after you last played
+  (checked once a day), and the record for one game 12 months after you last
+  played that game.
 - **When you sign in,** what this browser held moves to your account, and a
   note of that move (this browser's code and your account's id, both
   scrambled, and when) is kept for two days at most, so a game open at that

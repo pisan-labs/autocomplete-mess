@@ -9,7 +9,7 @@ export default async (): Promise<Response> => {
   const done = await cleanup(kv, new Date());
   const left = done.left ? `; ${done.left} old keys left for the next run (time ran out)` : '';
   const unlisted = done.unlisted.length ? `; not reached: ${done.unlisted.join(', ')}` : '';
-  console.log(`cleanup: removed ${done.rates} hourly counters, ${done.weeks} old weekly boards, ${done.runs} runs, ${done.notes} notes of moved records${left}${unlisted}`);
+  console.log(`cleanup: removed ${done.rates} hourly counters, ${done.weeks} old weekly boards, ${done.runs} runs, ${done.notes} notes of moved records, ${done.players} players and ${done.seen} records of sentences unused for 12 months${left}${unlisted}`);
   return new Response(null, { status: 204 });
 };
 

@@ -36,3 +36,5 @@
 2026-12-22 [code] AM.38: Delete my account with a sign-in over 14 minutes old, or no readable sign-in time, now answers "sign in again" on the page and asks the platform nothing; the review's table of ages is a test.
 2026-12-22 [code] Sign-in review minors AM.39-AM.44: moved notes dated and swept; page state at sign-in/out; wordings; boot and sign-in Playwright tests; sign-in age judged by the function.
 2026-12-22 [code] Follow-ups review r1: AM.45 merged flag cleared by any write without a session; AM.46 late replies dropped at sign-out; AM.47 wordings; AM.48 tests; AM.49 sweep from a random place.
+2026-12-22 [decision] Owner: 12 months retention for names, streaks and records of sentences shown (AM.13); keep level first order (AM.18).
+2026-12-22 [code] AM.13: records of sentences shown carry their last write; the 03 UTC cleanup deletes what has not been used for 12 months (records.ts shared with the API).

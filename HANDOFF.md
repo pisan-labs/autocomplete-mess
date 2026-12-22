@@ -391,3 +391,20 @@ Reviewer.
   09:19:06Z, #6 at 10:24:05Z), so no build ran; a clean clone of 8050b6e
   installs, type-checks, builds and bundles both functions, and CI passed.
   The deploy log (Netlify, PManager's) holds the reason.
+
+## 14. Retention: 12 months (AM.13), and level first stays (AM.18)
+
+The owner decided both in this session on 22 December 2026: "12 months
+retention; keep level first order".
+
+- **AM.13:** `netlify/functions/lib/records.ts` holds what the API and the
+  cleanup share (`forgetOne`, `releaseName`, `boardsKept`, `KEEP_WEEKS`,
+  `RETAIN_MONTHS = 12`). A record of sentences shown carries `at`, the time
+  it was last written (a start, a right answer, a merge). The hourly cleanup's
+  run at 03 UTC also deletes each record of sentences shown not written for
+  12 months, and each player whose record and records of sentences shown are
+  all older (name, reservation and board entries with it, as Forget me). A
+  record written before it carried a time is given the time of that run, so
+  nothing goes early. The page's "What is stored" and the README say so.
+- **AM.18:** the order stays level first, one cycle per level; nothing to
+  change.

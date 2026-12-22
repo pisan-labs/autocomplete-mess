@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { bearerToken, supabaseUser } from '../netlify/functions/lib/auth';
 import { isBlockedName } from '../netlify/functions/lib/blocklist';
-import { BATCH, BUDGET_MS, cleanup, KEEP_WEEKS } from '../netlify/functions/lib/cleanup';
+import { BATCH, BUDGET_MS, cleanup, KEEP_WEEKS, RETAIN_MONTHS, RETENTION_HOUR } from '../netlify/functions/lib/cleanup';
 import { isToken, newRunId, randomId, runKey, sha256Hex } from '../netlify/functions/lib/ids';
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { isMode, modeOf, MODES, splitMode, deckOfMode } from '../src/shared/api';
@@ -166,7 +166,7 @@ describe('cleanup', () => {
     const drop = ['run/20261219/c', 'rate/2026122111/start-address/y', 'salt/2026122111', 'board/texts-pick/week/2026-W49'];
     for (const k of [...keep, ...drop]) await kv.create(k, {});
     const done = await cleanup(kv, new Date('2026-12-21T12:30:00Z'));
-    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, notes: 0, left: 0, unlisted: [] });
+    expect(done).toEqual({ rates: 2, weeks: 1, runs: 1, notes: 0, players: 0, seen: 0, left: 0, unlisted: [] });
     expect((await kv.keys('')).sort()).toEqual([...keep].sort());
     expect(KEEP_WEEKS).toBe(2);
   });
@@ -232,6 +232,91 @@ describe('cleanup', () => {
     const counting2: KV = { get: async (k) => (reads2++, kv2.get(k)), create: (k, v) => kv2.create(k, v), replace: (k, v, e) => kv2.replace(k, v, e), keys: (p) => kv2.keys(p), delete: (k) => kv2.delete(k) };
     await cleanup(counting2, new Date('2026-12-21T12:00:00Z'), () => (reads2 >= BATCH ? BUDGET_MS + 1 : 0), () => 50 / 60);
     expect((await kv2.keys('moved/')).sort()).toEqual(ids.slice(15, 50));
+  });
+
+  // Review of main, AM.13: the owner's 12 months (22 December 2026).
+  describe('what has not been used for 12 months, once a day', () => {
+    const DAY_RUN = new Date('2027-12-22T03:10:00Z');
+    const old = '2026-12-21T03:00:00.000Z'; // a year and a day before the day's run
+    const recent = '2027-11-01T00:00:00.000Z';
+
+    async function stored(entries: Record<string, unknown>) {
+      const kv = new MemoryKV();
+      for (const [k, v] of Object.entries(entries)) await kv.create(k, v);
+      return kv;
+    }
+    const player = (name: string | null, updatedAt: string) => ({ v: 1, name, best: { 'sayings-type': 3 }, createdAt: old, updatedAt });
+    const board = (entries: { player: string; name: string }[]) => ({ v: 1, entries: entries.map((e) => ({ ...e, best: 3, at: old })) });
+
+    it('removes a player unused for 12 months everywhere: record, name, board entries and records of sentences shown', async () => {
+      const kv = await stored({
+        'player/gone': player('Gone', old),
+        'name/gone': { v: 1, player: 'gone' },
+        'seen/gone/sayings-type': { v: 1, ids: ['s1'], at: old },
+        'player/kept': player('Kept', recent),
+        'name/kept': { v: 1, player: 'kept' },
+        'board/sayings-type/all': board([{ player: 'gone', name: 'Gone' }, { player: 'kept', name: 'Kept' }]),
+        'name/removed': { v: 1, removed: true },
+      });
+      const done = await cleanup(kv, DAY_RUN);
+      expect(done.players).toBe(1);
+      expect(await kv.get('player/gone')).toBeNull();
+      expect(await kv.get('name/gone')).toBeNull();
+      expect(await kv.get('seen/gone/sayings-type')).toBeNull();
+      expect(((await kv.get('board/sayings-type/all'))?.value as { entries: { name: string }[] }).entries.map((e) => e.name)).toEqual(['Kept']);
+      expect(await kv.get('player/kept')).not.toBeNull();
+      expect(await kv.get('name/kept')).not.toBeNull();
+      // A name the owner removed stays removed.
+      expect(await kv.get('name/removed')).not.toBeNull();
+    });
+
+    it('keeps a player whose last score is old but who played since, or whose record has no time yet', async () => {
+      const kv = await stored({
+        'player/plays': player('Plays', old),
+        'seen/plays/texts-pick': { v: 1, ids: ['t2'], at: recent },
+        'player/undated': player('Undated', old),
+        'seen/undated/sayings-type': { v: 1, ids: ['s1'] },
+      });
+      expect((await cleanup(kv, DAY_RUN)).players).toBe(0);
+      expect(await kv.get('player/plays')).not.toBeNull();
+      expect(await kv.get('player/undated')).not.toBeNull();
+    });
+
+    it('removes a record of sentences shown not written for 12 months, and dates one written before records carried a time', async () => {
+      const kv = await stored({
+        'seen/browser/sayings-type': { v: 1, ids: ['s1'], at: old },
+        'seen/browser/texts-type': { v: 1, ids: ['t1'], at: recent },
+        'seen/early/sayings-pick': { v: 1, ids: ['s4'] },
+      });
+      const done = await cleanup(kv, DAY_RUN);
+      expect(done.seen).toBe(1);
+      expect(await kv.get('seen/browser/sayings-type')).toBeNull();
+      expect(await kv.get('seen/browser/texts-type')).not.toBeNull();
+      expect((await kv.get('seen/early/sayings-pick'))?.value).toEqual({ v: 1, ids: ['s4'], at: DAY_RUN.toISOString() });
+    });
+
+    it('keeps everything just inside 12 months, and does nothing at the other hours', async () => {
+      const inside = '2026-12-22T03:20:00.000Z';
+      const kv = await stored({ 'player/near': player('Near', inside), 'seen/near/sayings-type': { v: 1, ids: ['s1'], at: inside } });
+      expect(await cleanup(kv, DAY_RUN)).toMatchObject({ players: 0, seen: 0 });
+      const later = await stored({ 'player/gone': player('Gone', old), 'seen/x/sayings-type': { v: 1, ids: ['s1'], at: old } });
+      expect(await cleanup(later, new Date('2027-12-22T04:10:00Z'))).toMatchObject({ players: 0, seen: 0 });
+      expect(await later.get('player/gone')).not.toBeNull();
+      expect(RETAIN_MONTHS).toBe(12);
+      expect(RETENTION_HOUR).toBe(3);
+    });
+
+    it('reads players and records in batches, from a random place, inside the time budget', async () => {
+      const entries: Record<string, unknown> = {};
+      for (let i = 0; i < 60; i++) entries[`seen/p${String(i).padStart(2, '0')}/sayings-type`] = { v: 1, ids: ['s1'], at: old };
+      const kv = await stored(entries);
+      let reads = 0;
+      const counting: KV = { get: async (k) => (reads++, kv.get(k)), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), keys: (p) => kv.keys(p), delete: (k) => kv.delete(k) };
+      const done = await cleanup(counting, DAY_RUN, () => (reads >= BATCH ? BUDGET_MS + 1 : 0), () => 0.5);
+      expect(done.seen).toBe(BATCH);
+      expect(done.left).toBe(60 - BATCH);
+      expect((await kv.keys('seen/')).sort()[0]).toBe('seen/p00/sayings-type');
+    });
   });
 
   it('reads notes in batches and stops at the time budget too', async () => {

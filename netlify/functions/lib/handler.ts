@@ -42,11 +42,11 @@ import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
 import { recentEnough, signedInAt, SIGN_IN_AGAIN_FIRST } from '../../../src/shared/session-age';
 import { bearerToken, sessionShaped, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
-import { KEEP_WEEKS } from './cleanup';
-import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withoutPlayer, withScore, type StoredEntry } from './board';
+import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withScore, type StoredEntry } from './board';
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { addressWithin, playerWithin } from './limits';
+import { asPlayer, boardsKept, forgetOne, idsOf, ownerOf, releaseName, seenKey, type PlayerRecord } from './records';
 import { update, type KV } from './store';
 
 export interface Deps {
@@ -238,15 +238,6 @@ async function playerOf(req: Request, body: Record<string, unknown>, deps: Deps)
   }
 }
 
-function seenKey(player: string, mode: Mode): string {
-  return `seen/${player}/${mode}`;
-}
-
-function idsOf(x: unknown): string[] {
-  const ids = x && typeof x === 'object' ? (x as { ids?: unknown }).ids : undefined;
-  return Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : [];
-}
-
 async function start(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   const mode = body.mode;
   if (!isMode(mode)) return fail(400, 'bad-mode', 'Choose a game to play.');
@@ -322,7 +313,8 @@ function noteOf(x: unknown): MovedNote | null {
  */
 async function writeRecord(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, create: boolean, since: string | null, deps: Deps): Promise<void> {
   const pool = poolOf(deps.puzzles, mode);
-  const add = (always: boolean) => (cur: unknown) => (cur === null && !always ? undefined : { v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun, restart) });
+  const at = deps.now().toISOString();
+  const add = (always: boolean) => (cur: unknown) => (cur === null && !always ? undefined : { v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun, restart), at });
   const r = await update(deps.kv, seenKey(player, mode), add(create));
   if (r.written || create || since === null) return;
   const note = noteOf((await deps.kv.get(`moved/${player}`))?.value);
@@ -377,37 +369,6 @@ async function guess(body: Record<string, unknown>, deps: Deps): Promise<Respons
 async function surrender(body: Record<string, unknown>, deps: Deps): Promise<Response> {
   const { key, run, etag } = await loadRun(body, deps);
   return save(key, etag, giveUp(run, currentPuzzle(run, deps), deps.now()), deps);
-}
-
-interface PlayerRecord {
-  v: 1;
-  name: string | null;
-  best: Partial<Record<Mode, number>>;
-  createdAt: string;
-  updatedAt: string;
-}
-
-function asPlayer(x: unknown): PlayerRecord | null {
-  if (!x || typeof x !== 'object') return null;
-  const p = x as Record<string, unknown>;
-  if (!(typeof p.name === 'string' || p.name === null) || !p.best || typeof p.best !== 'object') return null;
-  const best: Partial<Record<Mode, number>> = {};
-  for (const m of MODES) {
-    const n = (p.best as Record<string, unknown>)[m];
-    if (typeof n === 'number') best[m] = n;
-  }
-  return { v: 1, name: p.name as string | null, best, createdAt: String(p.createdAt), updatedAt: String(p.updatedAt) };
-}
-
-function ownerOf(x: unknown): string | null {
-  return x && typeof x === 'object' && typeof (x as { player?: unknown }).player === 'string' ? (x as { player: string }).player : null;
-}
-
-/** Frees a name this player held, so someone else may take it. */
-async function releaseName(name: string, player: string, deps: Deps): Promise<void> {
-  const key = `name/${nameKey(name)}`;
-  const hit = await deps.kv.get(key);
-  if (hit && ownerOf(hit.value) === player) await deps.kv.delete(key);
 }
 
 /** A name the owner removed (moderate.ts): its slot stays, held by nobody. */
@@ -471,7 +432,7 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   }
   const result = await countScore(marked, player, name, deps);
   // A send again under another name: the name the earlier send took is given back (review round 3, AM.34).
-  if (run.submittedName && nameKey(run.submittedName) !== nameKey(name)) await releaseName(run.submittedName, player, deps);
+  if (run.submittedName && nameKey(run.submittedName) !== nameKey(name)) await releaseName(deps.kv, run.submittedName, player);
   return json(200, result);
 }
 
@@ -490,7 +451,7 @@ async function countScore(run: Run, player: string, name: string, deps: Deps): P
     best[run.mode] = Math.max(best[run.mode] ?? 0, run.streak);
     return { v: 1, name, best, createdAt: prev ? prev.createdAt : now, updatedAt: now };
   });
-  if (oldName !== null && nameKey(oldName) !== nameKey(name)) await releaseName(oldName, player, deps);
+  if (oldName !== null && nameKey(oldName) !== nameKey(name)) await releaseName(deps.kv, oldName, player);
 
   const endedAt = run.endedAt ?? now;
   const entry: StoredEntry = { player, name, best: run.streak, at: endedAt };
@@ -581,7 +542,8 @@ async function adoptSeen(device: string, account: string, deps: Deps): Promise<b
     const from = await deps.kv.get(seenKey(device, mode));
     if (!from) continue;
     const pool = poolOf(deps.puzzles, mode);
-    await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool) }));
+    const at = deps.now().toISOString();
+    await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool), at }));
     await deps.kv.delete(seenKey(device, mode));
     moved = true;
   }
@@ -594,13 +556,6 @@ async function me(req: Request, body: Record<string, unknown>, deps: Deps): Prom
   const record = asPlayer((await deps.kv.get(`player/${player}`))?.value);
   const out: MeResult = { name: record ? record.name : null, best: record ? record.best : {} };
   return json(200, out);
-}
-
-/** Every board that can hold an entry: each mode's all-time board and the weeks the cleanup keeps (an hour's lag included). */
-function boardsKept(now: Date): string[] {
-  const weeks = new Set<string>();
-  for (let back = 0; back <= KEEP_WEEKS + 1; back++) weeks.add(isoWeek(new Date(now.getTime() - back * 7 * 86_400_000)));
-  return MODES.flatMap((mode) => [boardKey(mode, 'all', ''), ...[...weeks].map((w) => boardKey(mode, 'week', w))]);
 }
 
 /** The browser whose code was sent: signed out, the player; signed in, the device beside the account. */
@@ -650,30 +605,6 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
   return json(200, out);
 }
 
-/** Removes one player id everywhere: its name, its board entries, its record and its records of sentences shown. */
-async function forgetOne(id: string, deps: Deps): Promise<{ removed: boolean; record: boolean }> {
-  const recordKey = `player/${id}`;
-  const record = await deps.kv.get(recordKey);
-  const held = asPlayer(record?.value);
-  if (held?.name) await releaseName(held.name, id, deps);
-  let removed = false;
-  // A score writes the player's record before any board, so no record means no entry anywhere.
-  if (record) {
-    for (const key of boardsKept(deps.now())) {
-      removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, id))).written || removed;
-    }
-    await deps.kv.delete(recordKey);
-  }
-  for (const mode of MODES) {
-    const key = seenKey(id, mode);
-    if (await deps.kv.get(key)) {
-      await deps.kv.delete(key);
-      removed = true;
-    }
-  }
-  return { removed, record: !!record };
-}
-
 async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   await slowDown('other', deps);
   const who = await whoIs(req, body, deps);
@@ -696,7 +627,7 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
   let forgotten = false;
   let onBoard = false;
   for (const id of ids) {
-    const r = await forgetOne(id, deps);
+    const r = await forgetOne(deps.kv, id, deps.now());
     forgotten = forgotten || r.removed || r.record;
     onBoard = onBoard || r.record;
   }

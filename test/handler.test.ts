@@ -242,7 +242,7 @@ describe('a new game after earlier ones', () => {
     const start = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
     const r = await h.call('POST', '/api/runs/guess', { runId: start.body.runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
     expect((r.body.next as { id: string }).id).toBe('s6');
-    expect((await h.kv.get(`seen/${await sha256Hex(`player:${TOKEN_A}`)}/sayings-type`))?.value).toEqual({ v: 1, ids: ['s1', 's6'] });
+    expect((await h.kv.get(`seen/${await sha256Hex(`player:${TOKEN_A}`)}/sayings-type`))?.value).toEqual({ v: 1, ids: ['s1', 's6'], at: '2026-12-21T12:00:00.000Z' });
     // The next game opens on the one level-1 sentence not yet shown.
     expect(await playThrough(h, 'sayings-type', TOKEN_A)).toBe('s7');
   });
@@ -1117,5 +1117,20 @@ describe('sign-in review, round 1: Delete my account judged on the function’s 
     const g = harness();
     await g.call('POST', '/api/scores', { runId: await finishedRun(g, 1), token: TOKEN_A, name: 'Ada' });
     expect((await g.call('POST', '/api/forget', { token: TOKEN_A, deleting: true })).body).toMatchObject({ forgotten: true, onBoard: true });
+  });
+});
+
+describe('records of sentences shown carry when they were last written (AM.13)', () => {
+  it('a start, a right answer and a merge each date the record afresh', async () => {
+    const h = harness();
+    const device = await sha256Hex(`player:${TOKEN_A}`);
+    const st = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    expect((await h.kv.get(`seen/${device}/sayings-type`))?.value).toMatchObject({ at: '2026-12-21T12:00:00.000Z' });
+    h.clock.now = new Date('2026-12-21T12:30:00Z');
+    await h.call('POST', '/api/runs/guess', { runId: st.body.runId, guess: answerOf((st.body.puzzle as { mess: string }).mess) });
+    expect((await h.kv.get(`seen/${device}/sayings-type`))?.value).toMatchObject({ at: '2026-12-21T12:30:00.000Z' });
+    h.clock.now = new Date('2026-12-21T13:00:00Z');
+    await h.call('POST', '/api/me', { token: TOKEN_A }, { authorization: 'Bearer good.session.token' });
+    expect((await h.kv.get(`seen/${await sha256Hex(`user:${USER_ID}`)}/sayings-type`))?.value).toMatchObject({ at: '2026-12-21T13:00:00.000Z' });
   });
 });

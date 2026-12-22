@@ -43,3 +43,4 @@
 2026-12-22 [code] Follow-ups review r4: AM.63 name time in my data; AM.64 stranded all-time entries swept; AM.65 entry counts as stored; AM.66 one release per name; AM.67 delete order, tests.
 2026-12-22 [code] Follow-ups review r5: AM.69 stranded entries swept first, records read before records of sentences; AM.71 comment. AM.68, AM.70, AM.71 tests left for after #6.
 2026-12-22 [code] After #6: AM.68 stranded sweep reads again before removing; AM.70 an id's latest entry decides; AM.71 tests for five reverts and the cleanup header.
+2026-12-22 [code] AM.15 point 2 (i): the platform now asks /api/forget at any account deletion; contract tests, and the page, README and DEPLOY say what is true now.

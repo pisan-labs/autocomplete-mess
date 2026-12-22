@@ -38,9 +38,16 @@ no head start.
 - **Which entry is yours:** a random code your browser keeps. If you sign in
   with your HintWise account, the account is
   used instead, so your name and streaks follow you to any device. The board
-  never shows your email. Deleting your HintWise account from another
-  HintWise app does not reach this game: remove your name and streaks here
-  first, with Forget me while signed in, or this game's Delete my account.
+  never shows your email. Deleting your HintWise account, here or in any
+  other HintWise app, removes your name and streaks here too: before it
+  deletes anything, the HintWise sign-in service asks this game to forget
+  your account, and if this game does not confirm that within 8 seconds,
+  your account is not deleted, and the deletion says that it could not
+  confirm your data in Autocomplete Mess was removed and asks you to try
+  again in a minute (later, when this game answers that it is busy). What a browser
+  played signed out stays with that browser until you sign in there, which
+  moves it to your account; the sign-in service cannot reach it before
+  then, so to remove it without signing in, use Forget me in that browser.
   Signed out, Forget me removes only what this browser holds.
 - **Games:** which sentences you have seen and your streak, kept on the
   server so that answers never reach your browser early, and, once a game is

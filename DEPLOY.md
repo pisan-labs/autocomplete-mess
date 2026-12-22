@@ -123,10 +123,17 @@ AM.16).
    already in `netlify.toml`.
 3. **Live check:** sign in with Google and with an emailed code; see the name
    and streaks follow to a second browser; use Forget me signed in and see the
-   name gone; delete the account and see the name gone from the board. The
-   privacy text says that a deletion started in another HintWise app does not
-   reach this game (AM.15, point 2: the owner's choice until the platform calls
-   this app's forget address).
+   name gone; delete the account and see the name gone from the board.
+4. **Account deletion from another HintWise app** (AM.15, point 2, option
+   (i); the platform's delete-account asks this app since 22 December 2026,
+   claude-built-apps `platform/src/account/outside-apps.ts`): it sends
+   `POST /api/forget` with the person's session as a bearer and
+   `{"confirm":"DELETE"}`, and goes on only on 200 with a boolean `forgotten`.
+   `test/outside-forget.test.ts` holds that contract on the real handler.
+   Live: sign in on another HintWise app with an account that has a name
+   here, delete the account there, and see the name gone from this game's
+   board. Keep this app's entry in `OUTSIDE_APPS` while the site is live, and
+   ask PManager to take it out before the site is retired.
 
 ## Keeping the platform copies current
 

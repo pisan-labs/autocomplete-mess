@@ -128,8 +128,9 @@ done. The guide is followed apart from three points, each with its reason:
   security-definer functions guarded by a secret, which the guide avoids.
   Blobs needs no secret and no migration. letmeclaudethat (PLAN.md, section 4)
   and PasteMD use Blobs for the same reason. What it costs: no platform
-  backups, and a deletion started from another HintWise app does not reach
-  it (question 4). The store sits behind one small interface
+  backups, and a deletion started from another HintWise app did not reach
+  it at first (question 4; since 22 December 2026 the platform asks this
+  app's forget address, section 15). The store sits behind one small interface
   (`netlify/functions/lib/store.ts`), so a later move changes one file.
 - **No gateway.** The app calls no model, so section 7 does not apply.
 - **Sign-in built but switched off** until the platform's allow-list has the
@@ -189,8 +190,9 @@ The app is live. DEPLOY.md has the deploy steps and the live check.
    `autocomplete-mess` to `EXTERNAL_APP_LABELS` and redeploy `sign-in-link` and
    `delete-account` (pisanuw/claude-built-apps#114 is open for the first part).
    Switching sign-in on waits also for AM.10 and AM.16 (section 10).
-4. **Account deletion elsewhere, for PManager.** A deletion started from
-   another HintWise app does not reach this app's Blobs (platform.md, "Data a
+4. **Account deletion elsewhere: closed on 22 December 2026** (section 15:
+   the platform now asks this app's `/api/forget`). As first written: a
+   deletion started from another HintWise app does not reach this app's Blobs (platform.md, "Data a
    HintWise app keeps outside this project ... is not covered yet"): a name and
    streak numbers, no email, would stay. This app's own Delete my account and
    Forget me do remove them. Recommendation: record it as a known gap with
@@ -408,6 +410,31 @@ retention; keep level first order".
   nothing goes early. The page's "What is stored" and the README say so.
 - **AM.18:** the order stays level first, one cycle per level; nothing to
   change.
+
+## 15. Account deletion from another HintWise app (AM.15, point 2, option (i))
+
+The platform's delete-account asks this app to forget the person before it
+deletes anything (pisanuw/claude-built-apps#115, live since 13:50Z on 22
+December 2026; `platform/src/account/outside-apps.ts`): `POST /api/forget`
+with the person's session as a bearer and `{"confirm":"DELETE"}`, no browser
+code, no redirect followed, 8 seconds; only 200 with a boolean `forgotten`
+lets it go on.
+
+- `test/outside-forget.test.ts` holds that call on the real handler: the
+  account's data removed (200 `forgotten: true`), a repeat (200 `false`),
+  a browser's records that moved to the account at sign-in removed with it,
+  a browser that never signed in left alone (its own Forget me removes it),
+  and no 200 for a refused session (401), an auth service that cannot answer
+  or hangs (503, inside 2.5 s), a store failure (503) or the address limit
+  (429), with nothing removed. The same file passes on main's 4b90817, the
+  code deployed when the platform went live.
+- The page, the README and DEPLOY.md now say what is true: a deletion from
+  any HintWise app removes the name and streaks here, the account stays if
+  this game cannot confirm in time, and a browser's signed-out play stays
+  with that browser until it signs in.
+- Not checked live: a real account deleted from another app. That is one
+  write to production, the owner's or PManager's to make (DEPLOY.md, live
+  check 4).
 
 ## 16. The follow-ups review, round 2: AM.50 to AM.57
 

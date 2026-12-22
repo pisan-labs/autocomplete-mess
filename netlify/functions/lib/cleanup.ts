@@ -13,7 +13,9 @@
  *    rule: a note is there only for a game the browser began before it was
  *    written, and that game is gone by then (sign-in review, AM.39). The day
  *    is in the note, not its key, so each is read; one that cannot be read
- *    goes.
+ *    goes. Each run starts reading at a random place in the list, so when
+ *    there are more notes than one run can read, every note is still reached
+ *    within a few runs (AM.49).
  *
  * Deletes go BATCH at a time, and the work stops at BUDGET_MS, well inside
  * Netlify's 30 seconds for a scheduled function: no listing starts after it
@@ -50,8 +52,11 @@ function noteDay(v: unknown): string | null {
   return Number.isFinite(t) ? day(new Date(t)) : null;
 }
 
-/** `elapsedMs` is how long this run has taken so far; the real clock unless a test gives one. */
-export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number): Promise<Cleaned> {
+/**
+ * `elapsedMs` is how long this run has taken so far; the real clock unless a test gives one.
+ * `random` picks where the notes are first read (AM.49); Math.random unless a test gives one.
+ */
+export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, random: () => number = Math.random): Promise<Cleaned> {
   const t0 = Date.now();
   const elapsed = elapsedMs ?? (() => Date.now() - t0);
   const hour = now.toISOString().slice(0, 13).replace(/[-T]/g, '');
@@ -65,7 +70,12 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number): Prom
       done.unlisted.push(prefix);
       return;
     }
-    const doomed = (await kv.keys(prefix)).filter(old);
+    let doomed = (await kv.keys(prefix)).filter(old);
+    if (byValue && doomed.length > 1) {
+      // Read from a random place on, round to the start: the young notes at the top no longer hide the old ones behind.
+      const from = Math.floor(random() * doomed.length) % doomed.length;
+      doomed = [...doomed.slice(from), ...doomed.slice(0, from)];
+    }
     for (let i = 0; i < doomed.length; i += BATCH) {
       if (elapsed() > BUDGET_MS) {
         done.left += doomed.length - i;

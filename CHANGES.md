@@ -35,3 +35,4 @@
 2026-12-22 [code] Sign-in switched on (SIGN_IN_ENABLED = true) with AM.10 and AM.16; DEPLOY.md's "Turning on sign-in" and the privacy text updated. PManager merges and deploys after the Reviewer.
 2026-12-22 [code] AM.38: Delete my account with a sign-in over 14 minutes old, or no readable sign-in time, now answers "sign in again" on the page and asks the platform nothing; the review's table of ages is a test.
 2026-12-22 [code] Sign-in review minors AM.39-AM.44: moved notes dated and swept; page state at sign-in/out; wordings; boot and sign-in Playwright tests; sign-in age judged by the function.
+2026-12-22 [code] Follow-ups review r1: AM.45 merged flag cleared by any write without a session; AM.46 late replies dropped at sign-out; AM.47 wordings; AM.48 tests; AM.49 sweep from a random place.

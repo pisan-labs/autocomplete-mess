@@ -213,6 +213,27 @@ describe('cleanup', () => {
     expect(await kv.keys('run/')).toEqual([]);
   });
 
+  // Sign-in review of the follow-ups, AM.49: every run began at the top, so old notes past the first few hundred were never read.
+  it('starts reading notes at a random place, so notes past what one run can read are reached too', async () => {
+    const kv = new MemoryKV();
+    const ids = Array.from({ length: 60 }, (_, i) => `moved/d${String(i).padStart(2, '0')}`);
+    for (const k of ids) await kv.create(k, { v: 1, to: 'a', at: '2026-12-01T00:00:00.000Z' });
+    let reads = 0;
+    const counting: KV = { get: async (k) => (reads++, kv.get(k)), create: (k, v) => kv.create(k, v), replace: (k, v, e) => kv.replace(k, v, e), keys: (p) => kv.keys(p), delete: (k) => kv.delete(k) };
+    // Half way down the list: the first batch is d30 to d54.
+    const done = await cleanup(counting, new Date('2026-12-21T12:00:00Z'), () => (reads >= BATCH ? BUDGET_MS + 1 : 0), () => 0.5);
+    expect(done.notes).toBe(BATCH);
+    const left = (await kv.keys('moved/')).sort();
+    expect(left).toEqual([...ids.slice(0, 30), ...ids.slice(30 + BATCH)]);
+    // Round to the start: from d50, the batch is d50 to d59 and d00 to d14.
+    const kv2 = new MemoryKV();
+    for (const k of ids) await kv2.create(k, { v: 1, to: 'a', at: '2026-12-01T00:00:00.000Z' });
+    let reads2 = 0;
+    const counting2: KV = { get: async (k) => (reads2++, kv2.get(k)), create: (k, v) => kv2.create(k, v), replace: (k, v, e) => kv2.replace(k, v, e), keys: (p) => kv2.keys(p), delete: (k) => kv2.delete(k) };
+    await cleanup(counting2, new Date('2026-12-21T12:00:00Z'), () => (reads2 >= BATCH ? BUDGET_MS + 1 : 0), () => 50 / 60);
+    expect((await kv2.keys('moved/')).sort()).toEqual(ids.slice(15, 50));
+  });
+
   it('reads notes in batches and stops at the time budget too', async () => {
     const kv = new MemoryKV();
     for (let i = 0; i < 60; i++) await kv.create(`moved/d${i}`, { v: 1, to: 'a', at: '2026-12-01T00:00:00.000Z' });

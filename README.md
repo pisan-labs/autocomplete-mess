@@ -49,8 +49,9 @@ no head start.
 - **Sentences you have been shown** in each game, so your next game gives you
   new ones.
 - **When you sign in,** what this browser held moves to your account, and a
-  note of that move (this browser's code, scrambled, and when) is kept for
-  two days at most, so a game open at that moment goes on counting.
+  note of that move (this browser's code and your account's id, both
+  scrambled, and when) is kept for two days at most, so a game open at that
+  moment goes on counting.
 - **To limit abuse,** the games your browser (or account) and your internet
   address start in an hour are counted, and so are the other requests from
   your address (names on the board, Download my data, Forget me). The address is kept only as part of a
@@ -59,16 +60,23 @@ no head start.
   be turned back into the address.
 - All of the above is kept in Netlify Blobs, the storage of the site’s host.
   Your HintWise account itself (your email address, and the profile the
-  sign-in panel makes) is kept by HintWise's sign-in service, and your browser
+  sign-in panel makes) is kept by HintWise's sign-in service. Your browser
   keeps your sign-in session, a random browser id the sign-in uses to limit
-  code requests, and this game's code, name and best streaks.
+  code requests and when it last asked for a code, the light or dark theme,
+  and this game's code, name, best streaks and last game chosen; with
+  sign-in, two notes besides: that someone signed in here (kept until a
+  sign-out is seen, so the page can start afresh when it opens after a
+  session ended), and whether this browser's records have moved to the
+  account (so a sign-out throws the code away only when nothing is left
+  under it).
 - Visits are counted without cookies by HintWise’s own analytics.
 
 **Download my data** saves all of it except the games of the last two days
 and this hour's counts: your name, best streaks, when your record was made and
 changed, the sentences you have been shown (by id), each of your board
 entries with when you set it, and when this browser's records moved to an
-account, while that note is kept. **Forget me** removes your
+account, while that note is kept (signed in, the note of the browser you
+download from; your other browsers' notes are not in the file). **Forget me** removes your
 name and streaks from every board at once, and the record of sentences you
 have been shown, and ends the game on screen (a game left open in another tab
 can still be finished, but it no longer records anything). When this browser

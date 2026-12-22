@@ -148,10 +148,14 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
   let period: Period = 'all';
   let boardLoad: Promise<void> = Promise.resolve();
 
-  const identity = async (): Promise<Identity> => ({
-    token: deps.local.token(),
-    session: deps.session ? await deps.session() : null,
-  });
+  // The session first, then the code: a page that opens signed out may start afresh while the sign-in code loads (AM.46).
+  const identity = async (): Promise<Identity> => {
+    const session = deps.session ? await deps.session() : null;
+    return { token: deps.local.token(), session };
+  };
+
+  // Counts the sign-outs this page has seen: an answer to a request sent before one is the last person's, and is dropped (AM.46).
+  let signOuts = 0;
 
   const message = (err: unknown) => (err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');
 
@@ -215,11 +219,14 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.mess.textContent = '';
     ui.choices.replaceChildren();
     setBusy(true);
+    const asked = signOuts;
     try {
       const who = await identity();
       const r = await deps.api.start(mode, who);
-      // Signed in, the server moves this browser's records to the account first, unless it could not check the sign-in (AM.40).
-      if (who.session) deps.local.setMerged(r.asAccount === true);
+      if (asked !== signOuts) return;
+      // Anything written under this browser's code means the code is no longer empty: a start sent without a session
+      // (one the page could not read), or one the server could not check, clears the flag (AM.40, AM.45).
+      deps.local.setMerged(who.session !== null && r.asAccount === true);
       runId = r.runId;
       streak = 0;
       ui.playTitle.textContent = MODE_LABEL[mode];
@@ -236,6 +243,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         void loadBoard();
       }
     } catch (err) {
+      if (asked !== signOuts) return;
       setBusy(false);
       show('setup');
       ui.setupError.textContent = message(err);
@@ -246,17 +254,20 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
   async function answer(a: { guess: string } | { choice: number } | { giveUp: true }) {
     if (busy || !runId) return;
     setBusy(true);
+    const asked = signOuts;
     let r: GuessResponse;
     try {
       if ('guess' in a) r = await deps.api.guess(runId, a.guess);
       else if ('choice' in a) r = await deps.api.choose(runId, a.choice);
       else r = await deps.api.giveUp(runId);
     } catch (err) {
+      if (asked !== signOuts) return;
       setBusy(false);
       ui.feedback.className = 'feedback error';
       ui.feedback.textContent = message(err);
       return;
     }
+    if (asked !== signOuts) return;
     setBusy(false);
     if (r.result === 'close') {
       ui.feedback.className = 'feedback close';
@@ -304,7 +315,9 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
       ui.nameStatus.textContent = 'Solve at least one sentence to get on the board.';
       return;
     }
+    const asked = signOuts;
     const saved = await nameToSend();
+    if (asked !== signOuts) return;
     if (saved) {
       await submitScore(finishedRun, saved);
     } else {
@@ -337,14 +350,17 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.nameStatus.className = 'status';
     ui.nameStatus.textContent = 'Adding you to the board…';
     for (const b of ui.nameForm.querySelectorAll('button')) b.disabled = true;
+    const asked = signOuts;
     try {
       const who = await identity();
       const r = await deps.api.score(id, cleanName(raw), who);
+      if (asked !== signOuts) return;
       // A signed-in score moves this browser's records to the account first, and the name is the account's now (AM.40).
+      // One sent without a session (the page could not read it) wrote under this browser's code (AM.45).
       if (who.session) {
         deps.local.setMerged(true);
         nameIsAccounts = true;
-      }
+      } else deps.local.setMerged(false);
       deps.local.setName(r.name);
       if (r.best > deps.local.best(r.mode)) deps.local.setBest(r.mode, r.best);
       ui.nameForm.hidden = true;
@@ -352,6 +368,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
       track('score', { mode: r.mode });
       if (boardMode === r.mode) renderBoard(period === 'all' ? r.board : r.weekBoard);
     } catch (err) {
+      if (asked !== signOuts) return;
       ui.nameStatus.className = 'status error';
       ui.nameStatus.textContent = message(err);
       const code = err instanceof ApiError ? err.code : '';
@@ -487,7 +504,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
       deps.local.setMerged(true);
       ui.forgetConfirm.hidden = true;
       ui.forgetStatus.textContent = r.onBoard
-        ? 'Done. Your name and streaks are gone from every board, and this device starts fresh.'
+        ? `Done. Your name and streaks are gone from every board, and this device starts fresh.${signedInToo}`
         : r.forgotten
           ? `This browser had no name on the board. Its record of sentences shown is removed, and it starts fresh. ${elsewhere}`
           : `Nothing was stored for this browser, so nothing was removed. ${elsewhere}`;
@@ -587,7 +604,10 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
   /** One try of the move at sign-in (/api/me): the account's name and best streaks, once this browser's have joined them. */
   async function mergeOnce(asked: number): Promise<void> {
     try {
-      const me = await deps.api.me(await identity());
+      const who = await identity();
+      // No session the page can read: an answer would be the browser's, and say nothing about the account (AM.45).
+      if (!who.session) return;
+      const me = await deps.api.me(who);
       // Someone signed out or in while it was asked: the answer is not theirs.
       if (asked !== epoch) return;
       deps.local.setMerged(true);
@@ -615,6 +635,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     ui.overMess.textContent = '';
     ui.overStreak.textContent = '';
     ui.nameForm.hidden = true;
+    ui.name.value = '';
     setBusy(false);
     show('setup');
   }
@@ -625,6 +646,7 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
     if (!signedIn) {
       // A page that opens signed out has nothing to undo, unless someone was signed in here when it closed.
       if (atOpen && !deps.local.signedIn()) return;
+      signOuts++;
       deps.local.setSignedIn(false);
       clearScreen();
       // The name and streaks were the account's. Throwing the code away strands whatever is still stored

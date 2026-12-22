@@ -246,15 +246,47 @@ test('Start pressed while the sign-in code still loads goes with the session (AM
   await authService(page, user);
   const session = await storedSession(page, user);
   const api = apiRequests(page);
-  // Hold the sign-in code back for 1.5 seconds.
+  // Hold the sign-in code back until the test has pressed Start and seen the start wait for it.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
   await page.route(/\/assets\/(signin|auth|supabase)-[^/]+\.js$/, async (route) => {
-    await new Promise((r) => setTimeout(r, 1_500));
+    await held;
     await route.continue();
   });
   await page.goto(BASE);
   await page.getByRole('button', { name: 'Start' }).click();
+  await expect(page.getByRole('button', { name: 'Start' })).toBeDisabled();
+  expect(api.filter((r) => r.path === '/api/runs')).toEqual([]);
+  release();
   await expect(page.locator('#play')).toBeVisible();
   expect(api.find((r) => r.path === '/api/runs')?.bearer).toBe(`Bearer ${session.access_token}`);
+});
+
+test('a page that opens signed out after a session ended while it was closed starts afresh, and only then (AM.40, AM.48)', async ({ page }) => {
+  const user = newUser('ended');
+  await authService(page, user);
+  const ended = { 'acm:signed-in': '1', 'acm:merged': '1', 'acm:name': 'From the account', 'acm:token': 'T'.repeat(43) };
+  await page.addInitScript((seed) => {
+    if (!sessionStorage.getItem('acm-test-seeded')) {
+      for (const [k, v] of Object.entries(seed)) localStorage.setItem(k, v);
+      sessionStorage.setItem('acm-test-seeded', '1');
+    }
+  }, ended);
+  await page.goto(BASE);
+  await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible();
+  await expect.poll(() => local(page, 'name')).toBeNull();
+  expect(await local(page, 'signed-in')).toBeNull();
+  expect(await local(page, 'token')).not.toBe(ended['acm:token']);
+
+  // Nobody was signed in here: a page that opens signed out keeps the browser's own name and code.
+  await page.evaluate(() => {
+    localStorage.setItem('acm:name', 'Browser Own');
+    localStorage.setItem('acm:token', 'B'.repeat(43));
+  });
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible();
+  expect(await local(page, 'name')).toBe('Browser Own');
+  expect(await local(page, 'token')).toBe('B'.repeat(43));
 });
 
 test('Delete my account removes the game’s data first, then asks the platform', async ({ page }) => {

@@ -667,3 +667,273 @@ describe('sign-in review, round 1, on the page (AM.40, AM.41, AM.42, AM.44)', ()
     }
   });
 });
+
+describe('sign-in review of the follow-ups, round 1 (AM.45, AM.46, AM.47, AM.48)', () => {
+  const GOOD = 'good.session.token';
+  const meDown: Api['me'] = async () => Promise.reject(new ApiError(503, 'auth-unavailable', 'down'));
+
+  /** One right answer and a give-up, then the name form or the saved name. */
+  async function oneGame() {
+    await startGame('sayings', 'type');
+    await guess(answerOf(text('mess')));
+    click('give-up');
+    await vi.waitFor(() => expect(visible('over')).toBe(true));
+  }
+
+  async function addName(name: string) {
+    await vi.waitFor(() => expect(visible('name-form')).toBe(true));
+    $<HTMLInputElement>('name').value = name;
+    submit('name-form');
+  }
+
+  /** Signed in and merged, "Ada" on the board under the account; then the session cannot be read (no sign-out is seen) and "Ada Two" goes on under the browser. */
+  async function playWhileSessionUnreadable() {
+    const h = harness();
+    let session: string | null = GOOD;
+    const ctx = setup({ session: async () => session, wait: async () => {} }, h);
+    await ctx.app.signedInChanged(true);
+    await oneGame();
+    await addName('Ada');
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Ada/));
+    session = null;
+    click('again');
+    await vi.waitFor(() => expect(visible('play')).toBe(true));
+    await vi.waitFor(() => expect(text('mess')).not.toBe(''));
+    await guess(answerOf(text('mess')));
+    click('give-up');
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/Someone else has that name/));
+    await addName('Ada Two');
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Ada Two/));
+    return { ...ctx, h };
+  }
+
+  const boardNames = async (h: Harness) => ((await h.call('GET', '/api/board?mode=sayings-type')).body.entries as { name: string }[]).map((e) => e.name);
+
+  it('AM.45, sign-out: a game played while the session could not be read keeps the browser’s code, so its name can be removed', async () => {
+    const { app, local, h } = await playWhileSessionUnreadable();
+    expect(local.merged()).toBe(false);
+    const code = local.token();
+    await app.signedInChanged(false);
+    expect(local.token()).toBe(code);
+    // Signed out, the browser's own Forget me reaches "Ada Two".
+    await h.call('POST', '/api/forget', { token: code });
+    expect(await boardNames(h)).toEqual(['Ada']);
+  });
+
+  it('AM.45, reload: a page that opens without a readable session keeps that code too', async () => {
+    const { local, h } = await playWhileSessionUnreadable();
+    const code = local.token();
+    // A new page on the same storage; the sign-in code finds no session it can use, and no sign-out is seen.
+    document.body.innerHTML = body;
+    const again = mountApp(document, { api: routed(h), local: localState(localStorage), session: async () => null });
+    await again.signedInChanged(false, true);
+    expect(localState(localStorage).token()).toBe(code);
+    await h.call('POST', '/api/forget', { token: code });
+    expect(await boardNames(h)).toEqual(['Ada']);
+  });
+
+  it('AM.45: a start alone sent without a session marks the code as holding records', async () => {
+    const h = harness();
+    let session: string | null = GOOD;
+    const { app, local } = setup({ session: async () => session, wait: async () => {} }, h);
+    await app.signedInChanged(true);
+    expect(local.merged()).toBe(true);
+    session = null;
+    await startGame('sayings', 'type'); // its sentence joins this browser's record
+    await guess(answerOf(text('mess')));
+    expect(local.merged()).toBe(false);
+    const code = local.token();
+    await app.signedInChanged(false);
+    expect(local.token()).toBe(code);
+  });
+
+  it('AM.45: a score alone sent without a session marks the code as holding records', async () => {
+    const h = harness();
+    let session: string | null = null;
+    const { app, local } = setup({ session: async () => session, wait: async () => {} }, h);
+    await startGame('sayings', 'type'); // begun signed out: the browser's game
+    await guess(answerOf(text('mess')));
+    session = GOOD;
+    await app.signedInChanged(true); // the merge moves the browser's records
+    expect(local.merged()).toBe(true);
+    session = null; // the session can no longer be read
+    click('give-up');
+    await addName('Device Name');
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Device Name/));
+    expect(local.merged()).toBe(false);
+    const code = local.token();
+    await app.signedInChanged(false);
+    expect(local.token()).toBe(code);
+  });
+
+  it('AM.45: the merge takes no answer sent without a session', async () => {
+    const h = harness();
+    const real = routed(h);
+    const asked: (string | null)[] = [];
+    let session: string | null = null;
+    const { app, local } = setup({ api: { ...real, me: (who) => (asked.push(who.session), real.me(who)) }, session: async () => session, wait: async () => {} }, h);
+    await app.signedInChanged(true);
+    expect(asked).toEqual([]);
+    expect(local.merged()).toBe(false);
+    session = GOOD;
+    await app.signedInChanged(true);
+    expect(asked).toEqual([GOOD]);
+    expect(local.merged()).toBe(true);
+  });
+
+  /** An Api whose `call` waits until the test releases it, after it has reached the server. */
+  function holding<K extends 'start' | 'giveUp' | 'score'>(real: Api, key: K) {
+    let release: (() => void) | null = null;
+    const held = (async (...args: unknown[]) => {
+      const r = await (real[key] as (...a: unknown[]) => Promise<unknown>)(...args);
+      await new Promise<void>((res) => (release = res));
+      return r;
+    }) as Api[K];
+    return { held, release: () => release?.(), reached: () => release !== null };
+  }
+
+  it('AM.46: a start in flight at sign-out is dropped', async () => {
+    const h = harness();
+    const real = routed(h);
+    const start = holding(real, 'start');
+    let session: string | null = GOOD;
+    const { app, local } = setup({ api: { ...real, start: start.held }, session: async () => session }, h);
+    await app.signedInChanged(true);
+    submit('setup-form');
+    await vi.waitFor(() => expect(start.reached()).toBe(true));
+    session = null;
+    await app.signedInChanged(false);
+    start.release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(visible('play')).toBe(false);
+    expect(visible('setup')).toBe(true);
+    expect(local.merged()).toBe(false);
+  });
+
+  it('AM.46: a give-up in flight at sign-out does not bring back the last person’s result', async () => {
+    const h = harness();
+    const real = routed(h);
+    const giveUp = holding(real, 'giveUp');
+    let session: string | null = GOOD;
+    const { app } = setup({ api: { ...real, giveUp: giveUp.held }, session: async () => session }, h);
+    await app.signedInChanged(true);
+    await startGame('sayings', 'type');
+    click('give-up');
+    await vi.waitFor(() => expect(giveUp.reached()).toBe(true));
+    session = null;
+    await app.signedInChanged(false);
+    giveUp.release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(visible('over')).toBe(false);
+    expect(text('over-answer')).toBe('');
+  });
+
+  it('AM.46: a score in flight at sign-out leaves no name, streak or result behind', async () => {
+    const h = harness();
+    const real = routed(h);
+    const score = holding(real, 'score');
+    let session: string | null = GOOD;
+    const { app, local } = setup({ api: { ...real, score: score.held }, session: async () => session }, h);
+    await app.signedInChanged(true);
+    await oneGame();
+    await addName('Person A');
+    await vi.waitFor(() => expect(score.reached()).toBe(true));
+    session = null;
+    await app.signedInChanged(false);
+    score.release();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(local.name()).toBeNull();
+    expect(local.best('sayings-type')).toBe(0);
+    expect(text('name-status')).toBe('');
+    // The name box is empty for the next person (AM.46, point 4).
+    expect($<HTMLInputElement>('name').value).toBe('');
+  });
+
+  it('AM.46: the code is read after the session, so a page that starts afresh while sign-in loads sends the new code', async () => {
+    const h = harness();
+    const real = routed(h);
+    const sent: string[] = [];
+    let app: ReturnType<typeof mountApp> | null = null;
+    localStorage.clear();
+    const local = localState(localStorage);
+    local.setSignedIn(true);
+    local.setMerged(true);
+    const old = local.token();
+    document.body.innerHTML = body;
+    // The sign-in code answers "no session" and, in the same moment, reports the page opened signed out.
+    app = mountApp(document, {
+      api: { ...real, start: (mode, who) => (sent.push(who!.token), real.start(mode, who)) },
+      local,
+      session: async () => (await app!.signedInChanged(false, true), null),
+    });
+    submit('setup-form');
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).not.toBe(old);
+    expect(sent[0]).toBe(local.token());
+  });
+
+  it('AM.48: a signed-in score alone marks the browser merged, and the next sign-out then starts afresh', async () => {
+    const h = harness();
+    const real = routed(h);
+    let session: string | null = 'down.session.token';
+    const { app, local } = setup({ api: { ...real, me: meDown }, session: async () => session, wait: async () => {} }, h);
+    await app.signedInChanged(true);
+    await oneGame(); // the start could not check the sign-in: the device's
+    expect(local.merged()).toBe(false);
+    session = GOOD;
+    await addName('Scored');
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Scored/));
+    expect(local.merged()).toBe(true);
+    const code = local.token();
+    session = null;
+    await app.signedInChanged(false);
+    expect(local.token()).not.toBe(code);
+  });
+
+  it('AM.48: a sign-in marks someone signed in here, so a later page that opens signed out knows to start afresh', async () => {
+    const h = harness();
+    let session: string | null = GOOD;
+    const { app, local } = setup({ session: async () => session }, h);
+    await app.signedInChanged(true);
+    expect(local.signedIn()).toBe(true);
+    expect(local.merged()).toBe(true);
+    local.setName('From the account');
+    const code = local.token();
+    session = null;
+    document.body.innerHTML = body;
+    const again = mountApp(document, { api: routed(h), local: localState(localStorage), session: async () => null });
+    await again.signedInChanged(false, true);
+    expect(localState(localStorage).name()).toBeNull();
+    expect(localState(localStorage).token()).not.toBe(code);
+  });
+
+  it('AM.48: a sign-in clears what a signed-out Forget me marked, so a failed merge keeps the code at sign-out', async () => {
+    const h = harness();
+    const real = routed(h);
+    let session: string | null = null;
+    const { app, local } = setup({ api: { ...real, me: meDown }, session: async () => session, wait: async () => {} }, h);
+    click('forget');
+    click('forget-yes');
+    await vi.waitFor(() => expect(text('forget-status')).toMatch(/Nothing was stored/));
+    expect(local.merged()).toBe(true);
+    session = GOOD;
+    await app.signedInChanged(true);
+    expect(local.merged()).toBe(false);
+    const code = local.token();
+    session = null;
+    await app.signedInChanged(false);
+    expect(local.token()).toBe(code);
+  });
+
+  it('AM.47: the "Done" answer signed out names a sign-in too, where sign-in is offered', async () => {
+    const h = harness();
+    const { local } = setup({ signInOffered: () => true, session: async () => null }, h);
+    local.setName('Ada');
+    await oneGame();
+    await vi.waitFor(() => expect(text('name-status')).toMatch(/On the board as Ada/));
+    click('forget');
+    click('forget-yes');
+    await vi.waitFor(() => expect(text('forget-status')).toMatch(/^Done\./));
+    expect(text('forget-status')).toContain('If you played signed in, sign in and choose Forget me again.');
+  });
+});

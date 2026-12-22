@@ -361,3 +361,33 @@ Reviewer.
   game's data went (the two servers' clocks over a minute apart), or cannot
   be reached, the panel says the game's data is removed and the account is
   not.
+
+## 13. The follow-ups' review, round 1: AM.45 to AM.49
+
+- **AM.45 (major):** `acm:merged` is now set only by a start that counted
+  under the account or a score sent with a session; any start or score sent
+  without one (a session the page could not read: an expired access token
+  while auth.hintwise.org cannot be reached gives no session and no sign-out
+  event) clears it, and the merge takes no answer sent without a session. A
+  sign-out or a page that opens in that state keeps the browser's code.
+- **AM.46:** a start, an answer or a score whose reply arrives after a
+  sign-out is dropped (`signOuts`); the name box is emptied at sign-out; a
+  request reads the browser's code only after the session, so a page that
+  starts afresh while the sign-in code loads sends the new code.
+- **AM.47:** the README's list of what the browser keeps is whole (the two
+  sign-in notes, the last game, the theme, when a code was asked for); the
+  page names the two notes; the moved note holds the account's scrambled id
+  too; Download my data, signed in, has the note of the browser it is made
+  from only; Forget me's "Done", signed out, names a sign-in too.
+- **AM.48:** tests for a signed-in score marking the browser merged, a
+  sign-in setting `acm:signed-in` and clearing `acm:merged`, and boot.ts
+  passing the opening state; the boot test and the sign-in Playwright file
+  wait on a released promise, not a timer; a Playwright flow opens the page
+  signed out after a session ended.
+- **AM.49:** the hourly notes sweep starts reading at a random place in the
+  list, so notes past what one run can read are reached within a few runs.
+- **The Netlify deploy previews of e9eabc5 and 8050b6e** both failed about a
+  second after they began, each just as its pull request was opened (#5 at
+  09:19:06Z, #6 at 10:24:05Z), so no build ran; a clean clone of 8050b6e
+  installs, type-checks, builds and bundles both functions, and CI passed.
+  The deploy log (Netlify, PManager's) holds the reason.

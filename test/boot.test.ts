@@ -54,7 +54,8 @@ describe('the page’s wiring (sign-in review, AM.43)', () => {
     const signIn = lateSignIn('good.session.token');
     mount(api, signIn);
     document.querySelector<HTMLFormElement>('#setup-form')!.requestSubmit();
-    await new Promise((r) => setTimeout(r, 20));
+    // The start is under way (its button is busy) and waits for the sign-in code: nothing has gone out.
+    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('#start')!.disabled).toBe(true));
     expect(sent).toEqual([]);
     signIn.load();
     await vi.waitFor(() => expect(sent.find((s) => s.call === 'start')?.who?.session).toBe('good.session.token'));
@@ -71,6 +72,22 @@ describe('the page’s wiring (sign-in review, AM.43)', () => {
     const session = sessionSignedIn(1);
     expect(await signIn.hooks()!.forgetGameData(session)).toBe('removed');
     expect(sent.at(-1)).toMatchObject({ call: 'forget', who: { session }, deleting: true });
+  });
+
+  it('tells the game the state the page opened in, so a page that opens signed out undoes nothing it should not', async () => {
+    const { api } = recorded();
+    const signIn = lateSignIn(null);
+    const booted = mount(api, signIn);
+    const local = localState(localStorage);
+    local.setName('Kept');
+    signIn.load();
+    await booted.signIn();
+    // Nobody was signed in here: opening signed out keeps the name.
+    signIn.hooks()!.onChange(false, true);
+    await vi.waitFor(() => expect(local.name()).toBe('Kept'));
+    // A sign-out seen while the page is open always clears it.
+    signIn.hooks()!.onChange(false, false);
+    await vi.waitFor(() => expect(local.name()).toBeNull());
   });
 
   it('loads no sign-in code while sign-in is off, and every request goes as the device', async () => {

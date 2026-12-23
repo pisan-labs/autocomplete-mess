@@ -14,12 +14,14 @@
  * account is not deleted, and the person is asked to try again.
  *
  * Each case of the page's sentence about it is a test here, on the real
- * handler. The tests use only what main's code had before this pull request,
- * so they can be run against the deployed code too.
+ * handler. Apart from the limits (AM.74), the tests use only what main's
+ * code had when the platform began to call, so they can be run against the
+ * deployed code too.
  */
 import { describe, expect, it } from 'vitest';
 import { AUTH_TIMEOUT_MS, supabaseUser } from '../netlify/functions/lib/auth';
 import { sha256Hex } from '../netlify/functions/lib/ids';
+import { FORGETS_PER_ACCOUNT_HOUR, OTHER_PER_ADDRESS_HOUR } from '../netlify/functions/lib/limits';
 import type { KV } from '../netlify/functions/lib/store';
 import { finishedRun, harness, TOKEN_A, TOKEN_B, USER_ID, type Harness } from './helpers';
 
@@ -110,7 +112,7 @@ describe('the platform’s call at an account deletion', () => {
     expect(await names(h)).toEqual(['Ada']);
   });
 
-  it('answers 503 and removes nothing when the store fails', async () => {
+  it('answers 503 when the store fails part-way; the account stays, and a retry finishes', async () => {
     const h = harness();
     await accountOnBoard(h);
     const real = h.kv;
@@ -119,17 +121,60 @@ describe('the platform’s call at an account deletion', () => {
     const r = await platformCall(h);
     expect(r.status).toBe(503);
     expect(r.body.forgotten).toBeUndefined();
+    // The board entries went first (they are writes, not deletes); the record and the name are left for the retry.
+    const id = await account();
+    expect(await names(h)).toEqual([]);
+    expect(await real.get(`player/${id}`)).not.toBeNull();
+    expect(((await real.get('name/ada'))?.value as { player: string }).player).toBe(id);
+    h.deps.kv = real;
+    const again = await platformCall(h);
+    expect(again.status).toBe(200);
+    expect(again.body.forgotten).toBe(true);
+    expect(await real.get(`player/${id}`)).toBeNull();
+    expect(await real.get('name/ada')).toBeNull();
   });
 
-  it('answers 429 past the hourly limit from one address, without a 200, so the platform deletes nothing', async () => {
+  it('is not held up by refused calls from the platform’s address: the address is counted only for a session refused or not checked', async () => {
     const h = harness({ clientIp: '203.0.113.7' });
     await accountOnBoard(h);
-    let last = 200;
-    for (let i = 0; i < 1_000 && last !== 429; i++) last = (await platformCall(h, 'expired.session.token')).status;
+    let last = 401;
+    let refused = 0;
+    for (; refused < 2 * OTHER_PER_ADDRESS_HOUR && last !== 429; refused++) last = (await platformCall(h, 'expired.session.token')).status;
+    // Refused sessions meet the address limit, after its share, with no 200 on the way.
     expect(last).toBe(429);
+    expect(refused).toBeGreaterThan(OTHER_PER_ADDRESS_HOUR * 0.9);
+    expect((await platformCall(h, 'down.session.token')).status).toBe(429);
+    // A real session from the same address still has its data removed.
     const r = await platformCall(h);
-    expect(r.status).toBe(429);
-    expect(await names(h)).toEqual(['Ada']);
+    expect(r.status).toBe(200);
+    expect(r.body.forgotten).toBe(true);
+    expect(await names(h)).toEqual([]);
+  });
+
+  it('counts the call per account: past FORGETS_PER_ACCOUNT_HOUR in an hour, 429 and no 200, so the platform deletes nothing', async () => {
+    const h = harness({ clientIp: '203.0.113.7' });
+    await accountOnBoard(h);
+    expect((await platformCall(h)).body.forgotten).toBe(true);
+    for (let i = 1; i < FORGETS_PER_ACCOUNT_HOUR; i++) expect((await platformCall(h)).status).toBe(200);
+    const over = await platformCall(h);
+    expect(over.status).toBe(429);
+    expect(over.body.forgotten).toBeUndefined();
+    // The next hour counts afresh.
+    h.clock.now = new Date(h.clock.now.getTime() + 3_600_000);
+    expect((await platformCall(h)).status).toBe(200);
+  });
+
+  it('counts Forget me and the page’s own calls by address first, as before', async () => {
+    const h = harness({ clientIp: '203.0.113.7' });
+    let last = 200;
+    let sent = 0;
+    // Signed out, `confirm: "DELETE"` alone does not make a call the platform's.
+    for (; sent < 2 * OTHER_PER_ADDRESS_HOUR && last !== 429; sent++) last = (await h.call('POST', '/api/forget', { token: TOKEN_B, ...(sent % 2 ? { confirm: 'DELETE' } : {}) })).status;
+    expect(last).toBe(429);
+    expect(sent).toBeLessThanOrEqual(OTHER_PER_ADDRESS_HOUR + 1);
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_B, confirm: 'DELETE' })).status).toBe(429);
+    // The page's Delete my account sends no confirm, so it is counted by address too.
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A, deleting: true }, { authorization: `Bearer ${SESSION}` })).status).toBe(429);
   });
 
   it('checks the session within the platform’s 8 seconds: a sign-in service that hangs is given up at AUTH_TIMEOUT_MS', async () => {
@@ -168,8 +213,13 @@ describe('what the page and the README say about it', () => {
       expect(readFileSync(file, 'utf8'), file).not.toMatch(/does not\s+reach this game/);
     }
     const page = readFileSync('index.html', 'utf8');
-    expect(page).toContain('Deleting your HintWise account, here or in any other HintWise app, removes your name and streaks here too');
-    expect(page).toContain('if this game does not confirm that within 8 seconds, your account is not deleted, and the deletion tells you so and asks you to try again in a minute (later, when this game is busy)');
+    const readme = readFileSync('README.md', 'utf8').replace(/\s+/g, ' ');
+    // Both ways in: this game's own Delete my account, and a deletion from another app (AM.72).
+    const sentence = 'Deleting your HintWise account, here or in any other HintWise app, first removes your name and streaks from every board here, and the record of sentences you have been shown.';
+    expect(page).toContain(sentence);
+    expect(readme).toContain(sentence);
+    expect(page).toContain('If this game cannot confirm that, your account is not deleted, and you are told so and asked to try again.');
+    expect(readme).toContain('If this game cannot confirm that (from another app, the sign-in service waits 8 seconds for it), your account is not deleted, and you are told so and asked to try again.');
     expect(page).toContain('What a browser played signed out stays with that browser until you sign in there');
   });
 });

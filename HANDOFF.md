@@ -425,9 +425,10 @@ lets it go on.
   a browser's records that moved to the account at sign-in removed with it,
   a browser that never signed in left alone (its own Forget me removes it),
   and no 200 for a refused session (401), an auth service that cannot answer
-  or hangs (503, inside 2.5 s), a store failure (503) or the address limit
-  (429), with nothing removed. The same file passes on main's 4b90817, the
-  code deployed when the platform went live.
+  or hangs (503, inside 2.5 s), a store failure part-way (503: the board
+  entries are gone, the record and the name are left, and a retry finishes)
+  or a limit (429). The same file, apart from the limits, passes on main's
+  4b90817, the code deployed when the platform went live.
 - The page, the README and DEPLOY.md now say what is true: a deletion from
   any HintWise app removes the name and streaks here, the account stays if
   this game cannot confirm in time, and a browser's signed-out play stays
@@ -538,3 +539,26 @@ lets it go on.
 - **Not done:** round 6's note, a cursor kept between runs so the two
   12-month sweeps make one full pass in ceil(keys / keys per run) runs instead
   of starting at a random place. Every key is reached either way.
+
+## 22. Pull request #7, round 2: AM.72 to AM.75
+
+- **AM.72:** the deletion sentences on the page and in the README hold for
+  both ways in, this game's own Delete my account and a deletion from another
+  app: the name and streaks go from every board here, with the record of
+  sentences shown, first; if this game cannot confirm that, the account is
+  not deleted and the person is told so. Only the README names the 8 seconds
+  the sign-in service waits.
+- **AM.73, fix 1:** after its board writes, a score reads its record again;
+  if a Forget me or an account deletion removed it meanwhile, the score takes
+  off what it wrote (entries and name, `forgetOne`) and answers 409
+  `forgotten`, and the page does not offer to send it again. Left: a Forget
+  me whose last step, the record's delete, comes after that read (the
+  stranded sweep removes the entry 12 months on; a test holds that), and a
+  score after the platform's 200 and before the sign-in is deleted (fix 2,
+  a short note per deleted account, not done).
+- **AM.74:** the platform's forget call (a session and `confirm: "DELETE"`)
+  is counted per account, FORGETS_PER_ACCOUNT_HOUR (30) an hour, once the
+  session is checked (limits.ts).
+- **AM.75:** the store-failure test says what is left (board entries gone,
+  record and name kept) and that a retry finishes; section 15 says the same;
+  `src/signin.ts`'s comment says why the page still goes first.

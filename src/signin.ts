@@ -7,9 +7,10 @@
  * It mounts the platform's sign-in controls (src/lib/auth.ts, copied from
  * the HintWise template) at the right of the header, and tells the game when
  * someone signs in or out. "Delete my account" first removes the game's own
- * data (its names and streaks live in Netlify Blobs, which the platform's
- * deletion does not reach), then lets the platform delete the account; if
- * the game's data cannot be removed, the account is not deleted. The game's
+ * data, then lets the platform delete the account; if the game's data cannot
+ * be removed, the account is not deleted. The platform asks this game too,
+ * but the page goes first so the browser's own records go with the account
+ * (AM.75). The game's
  * function removes it only for a sign-in recent enough for the platform,
  * judged on its own clock (src/shared/session-age.ts); for an older one the
  * player is asked to sign in again and nothing is removed or deleted

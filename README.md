@@ -39,12 +39,11 @@ no head start.
   with your HintWise account, the account is
   used instead, so your name and streaks follow you to any device. The board
   never shows your email. Deleting your HintWise account, here or in any
-  other HintWise app, removes your name and streaks here too: before it
-  deletes anything, the HintWise sign-in service asks this game to forget
-  your account, and if this game does not confirm that within 8 seconds,
-  your account is not deleted, and the deletion says that it could not
-  confirm your data in Autocomplete Mess was removed and asks you to try
-  again in a minute (later, when this game answers that it is busy). What a browser
+  other HintWise app, first removes your name and streaks from every board
+  here, and the record of sentences you have been shown. If this game cannot
+  confirm that (from another app, the sign-in service waits 8 seconds for
+  it), your account is not deleted, and you are told so and asked to try
+  again. What a browser
   played signed out stays with that browser until you sign in there, which
   moves it to your account; the sign-in service cannot reach it before
   then, so to remove it without signing in, use Forget me in that browser.

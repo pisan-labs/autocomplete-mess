@@ -7,6 +7,7 @@ import { sha256Hex } from '../netlify/functions/lib/ids';
 import { removeName } from '../netlify/functions/lib/moderate';
 import { GAME_DATA_WINDOW_MS, SIGN_IN_AGAIN_FIRST } from '../src/shared/session-age';
 import { cleanup } from '../netlify/functions/lib/cleanup';
+import { isoWeek } from '../netlify/functions/lib/board';
 import { answerOf, finishedRun, handle, harness, sessionSignedIn, TEST_PUZZLES, TOKEN_A, TOKEN_B, USER_ID } from './helpers';
 
 describe('routing', () => {
@@ -1343,7 +1344,7 @@ describe('the follow-ups review, round 4 (AM.63, AM.64, AM.66, AM.67)', () => {
     expect(mine.nameTakenAt).toBe('2026-12-10T12:00:00.000Z');
   });
 
-  it('an entry a score left behind a Forget me in another tab goes at the run 12 months on, and its name is free (AM.64)', async () => {
+  it('a score that a Forget me in another tab crosses takes off what it just wrote, name and all (AM.73, AM.64)', async () => {
     const h = harness();
     const runId = await finishedRun(h, 1);
     let armed = true;
@@ -1355,10 +1356,44 @@ describe('the follow-ups review, round 4 (AM.63, AM.64, AM.66, AM.67)', () => {
         forgot = (await h.call('POST', '/api/forget', { token: TOKEN_A })).body;
       }
     });
-    expect((await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A })).status).toBe(200);
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
     expect(forgot).toMatchObject({ forgotten: true, onBoard: true });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe('forgotten');
     h.deps.kv = h.kv;
     const id = await device(TOKEN_A);
+    expect(await h.kv.get(`player/${id}`)).toBeNull();
+    expect(await allTime(h)).toEqual([]);
+    expect(((await h.kv.get(`board/sayings-type/week/${isoWeek(h.clock.now)}`))?.value as { entries: unknown[] } | undefined)?.entries ?? []).toEqual([]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+  });
+
+  it('an entry left by a Forget me that deletes the record after the score read it again goes at the run 12 months on, and its name is free (AM.64)', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 1);
+    const id = await device(TOKEN_A);
+    let armed = true;
+    let forgetting: Promise<unknown> = Promise.resolve();
+    let reached: () => void = () => {};
+    const atDelete = new Promise<void>((r) => (reached = r));
+    let open: () => void = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    watched(h, async (op, key) => {
+      // Forget me starts inside the score's board write, and its last step, the record's delete, waits until the score has answered.
+      if (armed && op === 'get' && key === 'board/sayings-type/all') {
+        armed = false;
+        forgetting = h.call('POST', '/api/forget', { token: TOKEN_A });
+        await atDelete;
+      }
+      if (op === 'delete' && key === `player/${id}`) {
+        reached();
+        await gate;
+      }
+    });
+    expect((await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A })).status).toBe(200);
+    open();
+    expect(((await forgetting) as { body: unknown }).body).toMatchObject({ forgotten: true });
+    h.deps.kv = h.kv;
     expect(await h.kv.get(`player/${id}`)).toBeNull();
     expect((await allTime(h)).map((e) => e.player)).toEqual([id]);
     // A year and a day later, the morning run removes it.

@@ -45,7 +45,7 @@ import { isBlockedName } from './blocklist';
 import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withScore, type StoredEntry } from './board';
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
-import { addressWithin, playerWithin } from './limits';
+import { accountWithin, addressWithin, playerWithin } from './limits';
 import { asPlayer, boardsKept, forgetOne, idsOf, later, ownerOf, releaseName, seenAt, seenKey, type PlayerRecord } from './records';
 import { update, type KV } from './store';
 
@@ -453,6 +453,12 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   const result = await countScore(marked, player, name, deps);
   // A send again under another name: the name the earlier send took is given back (review round 3, AM.34).
   if (run.submittedName && nameKey(run.submittedName) !== nameKey(name)) await releaseName(deps.kv, run.submittedName, player);
+  // A Forget me or an account deletion that crossed this score has deleted the record by now: the entries
+  // and the name this score just wrote go too, so none stays under a player who asked to be forgotten (AM.73, AM.64).
+  if (!(await deps.kv.get(`player/${player}`))) {
+    await forgetOne(deps.kv, player, deps.now());
+    return fail(409, 'forgotten', 'Your name and streaks were removed just now, so this game is not on the board.');
+  }
   return json(200, result);
 }
 
@@ -642,9 +648,29 @@ async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Pr
   return json(200, out);
 }
 
+/**
+ * The platform's forget call at an account deletion (a session and
+ * `confirm: "DELETE"`, outside-apps.ts) comes from the platform's address for
+ * every HintWise app, so it is counted per account once the session is
+ * checked, and the address is counted only for a session that is refused or
+ * cannot be checked (limits.ts, AM.74).
+ */
+async function platformCaller(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Who> {
+  let who: Who;
+  try {
+    who = await whoIs(req, body, deps);
+  } catch (err) {
+    if (err instanceof HttpError) await slowDown('other', deps);
+    throw err;
+  }
+  if (!(await accountWithin(who.player, deps))) reject(429, 'slow-down', 'That is a lot of requests for one account this hour. Please try again later.');
+  return who;
+}
+
 async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
-  await slowDown('other', deps);
-  const who = await whoIs(req, body, deps);
+  const fromPlatform = body.confirm === 'DELETE' && bearerToken(req.headers.get('authorization')) !== null;
+  if (!fromPlatform) await slowDown('other', deps);
+  const who = fromPlatform ? await platformCaller(req, body, deps) : await whoIs(req, body, deps);
   const { player, device } = who;
   // Delete my account: the platform deletes the account only for a sign-in from the last 15 minutes, so the game
   // removes its data only for one from the last 14, by this function's clock, before anything is touched (AM.44).

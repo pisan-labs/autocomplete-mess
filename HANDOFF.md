@@ -514,6 +514,12 @@ retention; keep level first order".
   slurs above). `npm run decoys -- --all` then changed 6 more rows, and only
   their wrong choices: s137 "firearm", s651 "rapes", s856 "attacker", t281
   and t399 "burying", t930 "Queering".
+- Round 3 named the compounds and forms still missing (deadliest, poisonous,
+  gunshot, manslaughter, suicidal, deathbed, graveyard, bloodthirsty,
+  counterattack, ...) and words of the same kinds (assassin, terrorist,
+  sniper, revolver, explosives, lethal, fatal, cemetery, morgue, gallows,
+  incest) (AM.85, AM.86). None was in a wrong choice: `npm run decoys --
+  --all` changed no row.
 - Not changed: the answers, and the hand-written messes. A few messes use
   "war", "hit", "bury", "knife", "fight" or "punch" as autocorrect slips
   (s028, s049, s119, s216, s247, s337, s399, s734, s775, t118, t181, t188,

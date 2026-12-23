@@ -50,7 +50,8 @@ Each row:
   The script never picks a word whose everyday meaning is death, killing,
   hurting someone or a weapon, or a slur (`scripts/grim-words.ts`; owner's
   default, 23 December 2026: the game is offered as a class warm-up). Every
-  form is named in the list ("rapes", "burying", "fought"), and
+  form and compound is named in the list ("rapes", "burying", "fought",
+  "gunshot", "graveyard"), and
   `test/grim-words.test.ts` holds the forms and the near words that stay
   ("grapes", "did", "ward"). Words with a harmless everyday meaning (fire,
   shot, cut, sick) stay. Those words are left out after each has drawn its

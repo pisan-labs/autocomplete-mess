@@ -16,9 +16,13 @@ describe('the grim word list', () => {
     ...['rifle', 'pistol', 'sword', 'dagger', 'grenade', 'missile', 'violence', 'violent', 'noose', 'kidnap', 'hostage', 'homicide', 'genocide', 'wounded'],
     // Slurs the nickname filter passes (AM.83).
     ...['cripple', 'crippled', 'midget', 'imbecile', 'cretin', 'moron', 'queer', 'queers'],
+    // Forms and compounds round 2 found missing (AM.85), and words of the same kinds (AM.86).
+    ...['deadest', 'deadliest', 'poisonous', 'queerest', 'cretinous', 'weaponry', 'gunshot', 'gunshots', 'manslaughter', 'homicidal', 'suicidal'],
+    ...['deathbed', 'deathbeds', 'gravestone', 'gravestones', 'graveyard', 'graveyards', 'bloodthirsty', 'counterattack', 'counterattacks'],
+    ...['assassin', 'terrorist', 'sniper', 'revolver', 'explosives', 'lethal', 'fatal', 'cemetery', 'morgue', 'gallows', 'incest'],
   ])('%s is on it', (w) => expect(isGrimWord(w)).toBe(true));
 
-  it.each(['grapes', 'ward', 'did', 'raps', 'warm', 'warn', 'wary', 'hitch', 'diet', 'shot', 'fire', 'cut', 'sick', 'beat', 'hurt', 'gravy', 'graver', 'slew', 'execute', 'wound', 'rifled'])(
+  it.each(['grapes', 'ward', 'did', 'raps', 'warm', 'warn', 'wary', 'hitch', 'diet', 'shot', 'fire', 'cut', 'sick', 'beat', 'hurt', 'gravy', 'graver', 'slew', 'execute', 'wound', 'rifled', 'deadline', 'bloodstream', 'bloodshot', 'firefighter', 'terror', 'snippet', 'gravest'])(
     '%s stays off it',
     (w) => expect(isGrimWord(w)).toBe(false),
   );

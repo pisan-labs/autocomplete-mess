@@ -34,3 +34,11 @@
 2026-12-22 [decision] Owner, in PManager's session: "Deploy asap with login" and "Do the full fix afterwards"; AM.15 point 2 as option (ii) for now: the page says a deletion from another HintWise app does not reach this game.
 2026-12-22 [code] Sign-in switched on (SIGN_IN_ENABLED = true) with AM.10 and AM.16; DEPLOY.md's "Turning on sign-in" and the privacy text updated. PManager merges and deploys after the Reviewer.
 2026-12-22 [code] AM.38: Delete my account with a sign-in over 14 minutes old, or no readable sign-in time, now answers "sign in again" on the page and asks the platform nothing; the review's table of ages is a test.
+2026-12-22 [code] Sign-in review minors AM.39-AM.44: moved notes dated and swept; page state at sign-in/out; wordings; boot and sign-in Playwright tests; sign-in age judged by the function.
+2026-12-22 [code] Follow-ups review r1: AM.45 merged flag cleared by any write without a session; AM.46 late replies dropped at sign-out; AM.47 wordings; AM.48 tests; AM.49 sweep from a random place.
+2026-12-22 [decision] Owner: 12 months retention for names, streaks and records of sentences shown (AM.13); keep level first order (AM.18).
+2026-12-22 [code] AM.13: records of sentences shown carry their last write; the 03 UTC cleanup deletes what has not been used for 12 months (records.ts shared with the API).
+2026-12-22 [code] Follow-ups review r2: AM.50 batch removal (one board write a batch); AM.51 times in my data; AM.52 merge keeps the last game time; AM.53-57 sweep order, re-reads, flags, tests.
+2026-12-22 [code] Follow-ups review r3: AM.58 last game on board in my data; AM.59 undated records dated together; AM.60 dated reservations; AM.61 Forget me reads boards together; AM.62 tests, texts.
+2026-12-22 [code] Follow-ups review r4: AM.63 name time in my data; AM.64 stranded all-time entries swept; AM.65 entry counts as stored; AM.66 one release per name; AM.67 delete order, tests.
+2026-12-22 [code] Follow-ups review r5: AM.69 stranded entries swept first, records read before records of sentences; AM.71 comment. AM.68, AM.70, AM.71 tests left for after #6.

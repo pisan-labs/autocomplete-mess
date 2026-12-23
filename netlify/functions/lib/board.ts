@@ -88,6 +88,13 @@ export function withoutPlayer(current: unknown, player: string): Board | undefin
   return { v: 1, entries: board.entries.filter((e) => e.player !== player) };
 }
 
+/** The board without any of these players' entries, or undefined when none is on it (the morning cleanup runs, AM.50). */
+export function withoutPlayers(current: unknown, players: ReadonlySet<string>): Board | undefined {
+  const board = asBoard(current);
+  if (!board.entries.some((e) => players.has(e.player))) return undefined;
+  return { v: 1, entries: board.entries.filter((e) => !players.has(e.player)) };
+}
+
 /** The board with this player's entry renamed, or undefined when no change. */
 export function withName(current: unknown, player: string, name: string): Board | undefined {
   const board = asBoard(current);

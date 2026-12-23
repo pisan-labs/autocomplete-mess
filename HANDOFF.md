@@ -311,6 +311,183 @@ PManager merges and deploys after the Reviewer.
 - **Checked by hand:** a build with sign-in switched on renders "Sign in with
   Google" and "Email code" with no console error and no request outside the
   page.
-- **Left for later:** `moved/<device>` notes are kept until that device or its
-  account uses Forget me (part of AM.13's retention question).
+- **`moved/<device>` notes** (corrected in the sign-in review's minors, AM.39):
+  each note carries the time of the move; a game follows it only when the
+  note is newer than the game; Forget me removes it signed in or out; the
+  hourly cleanup removes notes on the runs' day rule (two days at most).
 
+
+## 12. After sign-in: the review's minors, AM.39 to AM.44
+
+Sign-in went live with 97af582 (PR #5, merged as 4b90817). The sign-in
+review's minors follow in one branch; PManager merges and deploys after the
+Reviewer.
+
+- **AM.39:** the `moved/<device>` note carries the time of the move
+  (`{ v, to, at }`); a game follows it only when the note is newer than the
+  game; Forget me removes it signed in or out; the hourly cleanup removes
+  notes on the runs' day rule (a note without a readable time goes at once);
+  Download my data shows it (`movedAt`).
+- **AM.40:** `acm:merged` (nothing stored under the browser's code that the
+  account does not hold) is set by any signed-in start that counted under the
+  account (`asAccount` in the start's answer) or score, cleared by a start
+  that fell back to the device; `acm:signed-in` lets a page that opens signed
+  out after a session ended while it was closed start afresh. A saved name
+  goes with a signed-in score only once the server has said it is the
+  account's (`/api/me` or a score); otherwise one more try of the move, then
+  the name form. Delete my account clears the browser's name, streaks and
+  code; sign-out always clears the name and streaks, and the code too when
+  merged. Download my data, signed in before any merge, tries the move first.
+- **AM.41:** sign-out ends the game on screen and clears the last result;
+  each sign-in or sign-out counts up, and the merge's retries and late
+  answers stop when it changes.
+- **AM.42:** the five wordings (Forget me signed out names a sign-in; "while
+  signed in"; what the sign-in service and the browser keep; counted per
+  account when signed in; this file's note on `moved/`).
+- **AM.43:** the wiring moved from `src/main.ts` to `src/boot.ts`, which
+  `test/boot.test.ts` checks (a start made while the sign-in code loads goes
+  with its session; the panel's events reach the game);
+  `e2e/signin.spec.ts` builds the page with the two public values, serves it
+  with the real handler and a stand-in for the auth check, answers
+  auth.hintwise.org inside the test, and runs an emailed code, Google, a
+  start while the sign-in code loads, Delete my account, and an old
+  sign-in's refusal, each under the page's policy. `local-api.ts` (moved out
+  of `vite.config.ts`) serves `/api` for both.
+- **AM.44:** the browser's clock is out of it. Delete my account sends
+  `deleting: true` to `/api/forget`; the function reads the sign-in time
+  from the token (`src/shared/session-age.ts`, after the auth service has
+  accepted the token) and answers 403 `reauth` over 14 minutes by its own
+  clock, before anything is removed. If the platform still refuses after the
+  game's data went (the two servers' clocks over a minute apart), or cannot
+  be reached, the panel says the game's data is removed and the account is
+  not.
+
+## 13. The follow-ups' review, round 1: AM.45 to AM.49
+
+- **AM.45 (major):** `acm:merged` is now set only by a start that counted
+  under the account or a score sent with a session; any start or score sent
+  without one (a session the page could not read: an expired access token
+  while auth.hintwise.org cannot be reached gives no session and no sign-out
+  event) clears it, and the merge takes no answer sent without a session. A
+  sign-out or a page that opens in that state keeps the browser's code.
+- **AM.46:** a start, an answer or a score whose reply arrives after a
+  sign-out is dropped (`signOuts`); the name box is emptied at sign-out; a
+  request reads the browser's code only after the session, so a page that
+  starts afresh while the sign-in code loads sends the new code.
+- **AM.47:** the README's list of what the browser keeps is whole (the two
+  sign-in notes, the last game, the theme, when a code was asked for); the
+  page names the two notes; the moved note holds the account's scrambled id
+  too; Download my data, signed in, has the note of the browser it is made
+  from only; Forget me's "Done", signed out, names a sign-in too.
+- **AM.48:** tests for a signed-in score marking the browser merged, a
+  sign-in setting `acm:signed-in` and clearing `acm:merged`, and boot.ts
+  passing the opening state; the boot test and the sign-in Playwright file
+  wait on a released promise, not a timer; a Playwright flow opens the page
+  signed out after a session ended.
+- **AM.49:** the hourly notes sweep starts reading at a random place in the
+  list, so notes past what one run can read are reached within a few runs.
+- **The Netlify deploy previews of e9eabc5 and 8050b6e** both failed about a
+  second after they began, each just as its pull request was opened (#5 at
+  09:19:06Z, #6 at 10:24:05Z), so no build ran; a clean clone of 8050b6e
+  installs, type-checks, builds and bundles both functions, and CI passed.
+  The deploy log (Netlify, PManager's) holds the reason.
+
+## 14. Retention: 12 months (AM.13), and level first stays (AM.18)
+
+The owner decided both in this session on 22 December 2026: "12 months
+retention; keep level first order".
+
+- **AM.13:** `netlify/functions/lib/records.ts` holds what the API and the
+  cleanup share (`forgetOne`, `releaseName`, `boardsKept`, `KEEP_WEEKS`,
+  `RETAIN_MONTHS = 12`). A record of sentences shown carries `at`, the time
+  it was last written (a start, a right answer, a merge). The hourly cleanup's
+  runs at 03 to 08 UTC (section 16) also delete each record of sentences shown
+  not written for 12 months, and each player whose record and records of sentences shown are
+  all older (name, reservation and board entries with it, as Forget me). A
+  record written before it carried a time is given the time of that run, so
+  nothing goes early. The page's "What is stored" and the README say so.
+- **AM.18:** the order stays level first, one cycle per level; nothing to
+  change.
+
+## 16. The follow-ups review, round 2: AM.50 to AM.57
+
+- **AM.50 (major):** the morning runs remove a batch of players together
+  (`records.ts`, `forgetMany`): one write to each all-time board, then the
+  names, the records of sentences shown and the records, so a name is free
+  only once its entry is gone; weekly boards are left (an entry there has
+  played within three weeks). A batch that fails is counted in `failed` and
+  `left` for the next run, and the run goes on.
+- **AM.51:** `/api/mine` gives `shownAt`, and Download my data gives each
+  game's `lastPlayedAt`.
+- **AM.52:** the player record keeps `playedAt` (set by a score); a merge
+  keeps the later of the two, and of the two records of sentences' times, so
+  a sign-in alone does not restart the 12 months. The page and the README
+  say the 12 months are counted for each browser, or for the account once
+  signed in, and that a removed name stays refused.
+- **AM.53:** the 12-month sweeps run at 03 to 08 UTC, players and records of
+  sentences taking turns at going first; a reservation held by an id with no
+  record and no record of sentences is free to claim after two days
+  (section 17, AM.60); a player record with
+  no readable time is dated by the run.
+- **AM.54:** each record is read again just before it goes, and skipped if a
+  game changed it (a few round trips remain between that read and the
+  deletes, with no conditional delete: the board read and write, the name
+  read and delete, the record deletes);
+  Forget me takes an id's entries, and the names on them, off the boards even
+  when it finds no record.
+- **AM.55, AM.56:** a start counts sign-outs from after it has the session;
+  a start or a score sent without a session clears `acm:merged` when it is
+  sent.
+- **AM.57:** tests for the eight lines no test held, two players on one board
+  in one run on a store that takes time, a real game through the API to the
+  run a year later, and what a merge does to the times.
+
+## 17. The follow-ups review, round 3: AM.58 to AM.62
+
+- **AM.58:** `/api/mine` gives `playedAt` (when the last game went on the
+  board: what the 12 months of the name and streaks count from), and Download
+  my data gives it as `lastGameOnBoardAt`; `/api/mine` reads every kept board,
+  together, whether or not there is a record.
+- **AM.59:** records with no time are dated a batch at a time, together.
+- **AM.60:** a name's reservation carries the time it was made; one held by an
+  id with nothing stored counts as free only when it is more than two days
+  old (one without a time counts as old), so a holder between its name and
+  its record keeps it.
+- **AM.61:** Forget me reads the kept boards together, then frees the names,
+  then removes the records of sentences together, the record last.
+- **AM.62:** tests for a merge with the later game on either side, a holder
+  with only a record of sentences, the cleanup's order of deletes, and the
+  stale texts corrected (the runs at 03 to 08 UTC, the round trips left,
+  `forgetMany`, the log line).
+
+## 18. The follow-ups review, round 4: AM.63 to AM.67
+
+- **AM.63:** `/api/mine` gives `nameTakenAt` (the time stored in the name's
+  reservation, when the asker holds it), and Download my data gives it beside
+  `recordMadeAt`; the page's hint excepts this hour's counts, as the README
+  does.
+- **AM.64:** the morning runs read the four all-time boards and remove an
+  entry whose id has no record, once its streak was set before the 12 months
+  and every record of sentences of its id is missing or older (a score that
+  crossed a Forget me in another tab can leave one).
+- **AM.65:** a board entry alone counts as stored in Download my data's
+  message.
+- **AM.66:** Forget me frees each name once, whatever its spellings on the
+  boards.
+- **AM.67:** Forget me and the morning runs remove the board entries, then the
+  records of sentences, then the names, and the record last, so a failure
+  part-way frees no name; tests for that order, a failure part-way, a
+  reservation 47 and 49 hours old, and one that changed after it was read.
+
+## 19. The follow-ups review, round 5: AM.69 (and AM.71's comment)
+
+- **AM.69:** the stranded entries' sweep runs first in each morning run, before
+  the players' and the records' sweeps, so a long sweep cannot starve it; it
+  reads each old id's record first, and the records of sentences only for the
+  ids with none. Tests: both sweeps run out of time at 03 and 04 UTC and the
+  entry, its name and its old record of sentences still go; an old entry whose
+  id has a record reads no record of sentences.
+- **AM.71 (comment only):** forgetOne's comment gives the order it runs in.
+- **Left for a pull request after #6:** AM.68 (the sweep deletes without
+  reading again), AM.70 (one old entry takes the id's newer ones too) and
+  AM.71's tests.

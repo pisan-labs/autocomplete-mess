@@ -46,6 +46,12 @@ export interface StartResponse {
   puzzle: PuzzleView;
   /** How many sentences the deck has: a run that solves them all ends as a perfect run. */
   poolSize: number;
+  /**
+   * The run counts under the HintWise account (the session was checked, and
+   * this browser's records moved to it first); false when it counts under
+   * this browser, signed out or because the sign-in could not be checked.
+   */
+  asAccount: boolean;
 }
 
 export type GuessResponse =
@@ -112,10 +118,18 @@ export interface MineResult extends MeResult {
   /** When the player's record was made and last changed (UTC, ISO 8601), or null with no record. */
   createdAt: string | null;
   updatedAt: string | null;
+  /** When the player last put a game on the board: the 12 months of the name and streaks count from then (AM.58). */
+  playedAt: string | null;
+  /** When the name was taken (or taken over at a sign-in), as its reservation stores it (AM.63). */
+  nameTakenAt: string | null;
   /** The ids of the sentences shown in each game, in the record that keeps them from coming back. */
   shown: Partial<Record<Mode, string[]>>;
+  /** When each game's record was last written (UTC, ISO 8601): its 12 months count from then (AM.51). */
+  shownAt: Partial<Record<Mode, string>>;
   /** Each board entry: where, the place among the top shown (or null), and when the streak was set. */
   entries: { mode: Mode; period: Period; week?: string; name: string; best: number; at: string; rank: number | null }[];
+  /** When this browser's records moved to a HintWise account (UTC, ISO 8601), while that note is kept (two days at most), else null. */
+  movedAt: string | null;
 }
 
 export interface ApiError {

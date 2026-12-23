@@ -11,7 +11,9 @@
  *                                                          streaks to the account (adopt)
  *   POST /api/mine            { token? }                   everything stored for this player, read only
  *   POST /api/forget          { token?, runId?, mode?,     remove this player everywhere, end their
- *                               period? }                  open game, and send the board shown
+ *                               period?, deleting? }       open game, and send the board shown;
+ *                                                          `deleting` (Delete my account) first checks
+ *                                                          the sign-in is recent (session-age.ts)
  *   GET  /api/board?mode=&period=all|week                  a leaderboard, top 20
  *
  * Who the player is: a signed-in player sends their HintWise session as
@@ -37,13 +39,14 @@ import {
   type StartResponse,
 } from '../../../src/shared/api';
 import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
+import { recentEnough, signedInAt, SIGN_IN_AGAIN_FIRST } from '../../../src/shared/session-age';
 import { bearerToken, sessionShaped, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
-import { KEEP_WEEKS } from './cleanup';
-import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withoutPlayer, withScore, type StoredEntry } from './board';
+import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withScore, type StoredEntry } from './board';
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { addressWithin, playerWithin } from './limits';
+import { asPlayer, boardsKept, forgetOne, idsOf, later, ownerOf, releaseName, seenAt, seenKey, type PlayerRecord } from './records';
 import { update, type KV } from './store';
 
 export interface Deps {
@@ -174,6 +177,8 @@ interface Who {
   player: string;
   /** Signed in and the device token sent too: the device's own id, whose streaks the account adopts. */
   device: string | null;
+  /** The HintWise session checked out: `player` is the account. */
+  signedIn: boolean;
 }
 
 async function whoIs(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Who> {
@@ -186,6 +191,7 @@ async function whoIs(req: Request, body: Record<string, unknown>, deps: Deps): P
       return {
         player: await deps.sha256Hex(`user:${who.id}`),
         device: isToken(body.token) ? await deps.sha256Hex(`player:${body.token}`) : null,
+        signedIn: true,
       };
     }
     if (who.kind === 'signed-out') reject(401, 'signed-out', 'Your sign-in has expired. Please sign in again.');
@@ -193,11 +199,7 @@ async function whoIs(req: Request, body: Record<string, unknown>, deps: Deps): P
     reject(503, 'auth-unavailable', 'Your sign-in could not be checked just now. Please try again in a minute.');
   }
   if (!isToken(body.token)) reject(400, 'bad-token', 'Please reload the page and try again.');
-  return { player: await deps.sha256Hex(`player:${body.token}`), device: null };
-}
-
-async function identify(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string> {
-  return (await whoIs(req, body, deps)).player;
+  return { player: await deps.sha256Hex(`player:${body.token}`), device: null, signedIn: false };
 }
 
 /**
@@ -222,24 +224,18 @@ async function slowDown(kind: 'score' | 'other', deps: Deps): Promise<void> {
 /**
  * Who starts a run. Every run has a player, so its sentences join their
  * record and only they can put it on the board. A sign-in that cannot be
- * checked falls back to the device's token, so the game goes on.
+ * checked falls back to the device's token, so the game goes on; the answer
+ * says so (`asAccount` false), and the page then keeps the device's code at
+ * sign-out, so what this run records stays reachable (sign-in review, AM.40).
  */
-async function playerOf(req: Request, body: Record<string, unknown>, deps: Deps): Promise<string> {
+async function playerOf(req: Request, body: Record<string, unknown>, deps: Deps): Promise<{ player: string; asAccount: boolean }> {
   try {
-    return (await whoMerged(req, body, deps)).player;
+    const who = await whoMerged(req, body, deps);
+    return { player: who.player, asAccount: who.signedIn };
   } catch (err) {
     if (!(err instanceof HttpError) || !isToken(body.token)) throw err;
-    return deps.sha256Hex(`player:${body.token}`);
+    return { player: await deps.sha256Hex(`player:${body.token}`), asAccount: false };
   }
-}
-
-function seenKey(player: string, mode: Mode): string {
-  return `seen/${player}/${mode}`;
-}
-
-function idsOf(x: unknown): string[] {
-  const ids = x && typeof x === 'object' ? (x as { ids?: unknown }).ids : undefined;
-  return Array.isArray(ids) ? ids.filter((i): i is string => typeof i === 'string') : [];
 }
 
 async function start(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
@@ -247,7 +243,7 @@ async function start(req: Request, body: Record<string, unknown>, deps: Deps): P
   if (!isMode(mode)) return fail(400, 'bad-mode', 'Choose a game to play.');
   // The address first: it costs no call to the sign-in service.
   if (!(await addressWithin('start', deps.clientIp, deps))) return fail(429, 'slow-down', BUSY_NETWORK);
-  const player = await playerOf(req, body, deps);
+  const { player, asAccount } = await playerOf(req, body, deps);
   if (!(await playerWithin(player, deps))) {
     return fail(429, 'slow-down', 'That is a lot of games in one hour. Please take a short break and come back.');
   }
@@ -262,11 +258,11 @@ async function start(req: Request, body: Record<string, unknown>, deps: Deps): P
   const run = newRun(id, mode, now, first, deps.rng, player, recordAfter(record, first, pool, [], restart));
   // The record first: nothing is shown yet, so a failure here is a plain 503, and the game's later
   // right answers find a record to add to (review round 3, AM.35).
-  await writeRecord(player, mode, first, [], restart, true, deps);
+  await writeRecord(player, mode, first, [], restart, true, null, deps);
   if (!(await deps.kv.create(runKey(id) as string, run))) {
     return fail(503, 'store', 'The game could not start. Please try again.');
   }
-  const out: StartResponse = { runId: id, mode, streak: 0, puzzle: toView(first, run.choices), poolSize: pool.length };
+  const out: StartResponse = { runId: id, mode, streak: 0, puzzle: toView(first, run.choices), poolSize: pool.length, asAccount };
   return json(201, out);
 }
 
@@ -286,35 +282,49 @@ function currentPuzzle(run: Run, deps: Deps): Puzzle {
 }
 
 /**
- * A sentence joins the player's record the moment it is shown, not when the
- * game ends: a game left open has shown its sentences, and the answers of
- * those solved, all the same (review of main, AM.17).
+ * The note adopt leaves at `moved/<device>`: the account the device's records
+ * went to, and when (UTC, ISO 8601). It is there only for a game the device
+ * began before that moment, so it lives as long as such a game can: the
+ * cleanup removes it on the same day rule as runs (cleanup.ts), and Forget me
+ * removes it at once (sign-in review, AM.39).
  */
-function movedTo(x: unknown): string | null {
-  return x && typeof x === 'object' && typeof (x as { to?: unknown }).to === 'string' ? (x as { to: string }).to : null;
+interface MovedNote {
+  to: string;
+  at: string;
+}
+
+function noteOf(x: unknown): MovedNote | null {
+  if (!x || typeof x !== 'object') return null;
+  const n = x as { to?: unknown; at?: unknown };
+  return typeof n.to === 'string' && typeof n.at === 'string' && Number.isFinite(Date.parse(n.at)) ? { to: n.to, at: n.at } : null;
 }
 
 /**
- * Adds `served` to the player's record. At a right answer (`create` false) the
- * record must still exist: Forget me in another tab removed it, and it stays
- * removed (AM.12). When it is missing because the device's records moved to
- * an account that signed in on it during the game (adopt leaves
- * `moved/<device>`), the account's record takes the sentence, if it still
- * exists (AM.10, AM.35).
+ * Adds `served` to the player's record. A sentence joins the record the
+ * moment it is shown, not when the game ends: a game left open has shown its
+ * sentences, and the answers of those solved, all the same (review of main,
+ * AM.17). At a right answer (`create` false) the record must still exist:
+ * Forget me in another tab removed it, and it stays removed (AM.12). When it
+ * is missing because the device's records moved to an account that signed in
+ * on it during this game (`since`, the game's start, is before the note),
+ * the account's record takes the sentence, if it still exists (AM.10, AM.35).
+ * A note older than the game says nothing about it, and is not followed
+ * (sign-in review, AM.39).
  */
-async function writeRecord(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, create: boolean, deps: Deps): Promise<void> {
+async function writeRecord(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, create: boolean, since: string | null, deps: Deps): Promise<void> {
   const pool = poolOf(deps.puzzles, mode);
-  const add = (always: boolean) => (cur: unknown) => (cur === null && !always ? undefined : { v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun, restart) });
+  const at = deps.now().toISOString();
+  const add = (always: boolean) => (cur: unknown) => (cur === null && !always ? undefined : { v: 1, ids: recordAfter(idsOf(cur), served, pool, inRun, restart), at });
   const r = await update(deps.kv, seenKey(player, mode), add(create));
-  if (r.written || create) return;
-  const to = movedTo((await deps.kv.get(`moved/${player}`))?.value);
-  if (to) await update(deps.kv, seenKey(to, mode), add(false));
+  if (r.written || create || since === null) return;
+  const note = noteOf((await deps.kv.get(`moved/${player}`))?.value);
+  if (note && Date.parse(note.at) >= Date.parse(since)) await update(deps.kv, seenKey(note.to, mode), add(false));
 }
 
 /** At a right answer the game has already moved on (the run is written), so a failed write is logged, not answered (AM.24). */
-async function remember(player: string, mode: Mode, served: Puzzle, inRun: readonly string[], restart: boolean, deps: Deps): Promise<void> {
+async function remember(run: Run, player: string, served: Puzzle, restart: boolean, deps: Deps): Promise<void> {
   try {
-    await writeRecord(player, mode, served, inRun, restart, false, deps);
+    await writeRecord(player, run.mode, served, run.seen, restart, false, run.startedAt, deps);
   } catch (err) {
     deps.log?.(`api record: ${err instanceof Error ? err.name : 'error'}; the run keeps its copy`);
   }
@@ -324,7 +334,7 @@ async function save(key: string, etag: string, step: Step, deps: Deps, served: P
   if (!(await deps.kv.replace(key, step.run, etag))) {
     return fail(409, 'busy', 'Your last answer is still being checked. Please wait a moment.');
   }
-  if (served && step.run.player) await remember(step.run.player, step.run.mode, served, step.run.seen, restart, deps);
+  if (served && step.run.player) await remember(step.run, step.run.player, served, restart, deps);
   return json(200, step.response);
 }
 
@@ -361,37 +371,6 @@ async function surrender(body: Record<string, unknown>, deps: Deps): Promise<Res
   return save(key, etag, giveUp(run, currentPuzzle(run, deps), deps.now()), deps);
 }
 
-interface PlayerRecord {
-  v: 1;
-  name: string | null;
-  best: Partial<Record<Mode, number>>;
-  createdAt: string;
-  updatedAt: string;
-}
-
-function asPlayer(x: unknown): PlayerRecord | null {
-  if (!x || typeof x !== 'object') return null;
-  const p = x as Record<string, unknown>;
-  if (!(typeof p.name === 'string' || p.name === null) || !p.best || typeof p.best !== 'object') return null;
-  const best: Partial<Record<Mode, number>> = {};
-  for (const m of MODES) {
-    const n = (p.best as Record<string, unknown>)[m];
-    if (typeof n === 'number') best[m] = n;
-  }
-  return { v: 1, name: p.name as string | null, best, createdAt: String(p.createdAt), updatedAt: String(p.updatedAt) };
-}
-
-function ownerOf(x: unknown): string | null {
-  return x && typeof x === 'object' && typeof (x as { player?: unknown }).player === 'string' ? (x as { player: string }).player : null;
-}
-
-/** Frees a name this player held, so someone else may take it. */
-async function releaseName(name: string, player: string, deps: Deps): Promise<void> {
-  const key = `name/${nameKey(name)}`;
-  const hit = await deps.kv.get(key);
-  if (hit && ownerOf(hit.value) === player) await deps.kv.delete(key);
-}
-
 /** A name the owner removed (moderate.ts): its slot stays, held by nobody. */
 function isRemoved(x: unknown): boolean {
   return !!x && typeof x === 'object' && (x as { removed?: unknown }).removed === true;
@@ -399,18 +378,38 @@ function isRemoved(x: unknown): boolean {
 
 const NAME_REFUSED = "That name can't go on the board. Please choose another.";
 
+/** A reservation counts as abandoned only past the life of a game, so a holder between its name and its record keeps it (AM.60). */
+export const RESERVATION_GRACE_MS = 2 * 86_400_000;
+
+/**
+ * A reservation nobody can reach: made more than two days ago (or before
+ * reservations carried a time), by an id with no record and no record of
+ * sentences shown in any game (AM.53, AM.60).
+ */
+async function abandoned(holder: unknown, id: string, deps: Deps): Promise<boolean> {
+  const at = holder && typeof holder === 'object' ? (holder as { at?: unknown }).at : undefined;
+  const made = typeof at === 'string' ? Date.parse(at) : NaN;
+  if (Number.isFinite(made) && deps.now().getTime() - made < RESERVATION_GRACE_MS) return false;
+  const keys = [`player/${id}`, ...MODES.map((m) => seenKey(id, m))];
+  return (await Promise.all(keys.map((k) => deps.kv.get(k)))).every((hit) => hit === null);
+}
+
 /**
  * Holds `name` for `player`: taken now, or theirs already. A removed name, or
  * one someone else holds, answers as a refusal instead.
  */
 async function claimName(name: string, player: string, deps: Deps): Promise<'created' | 'held' | Response> {
   const slot = `name/${nameKey(name)}`;
+  const reservation = { v: 1, player, at: deps.now().toISOString() };
   for (let tries = 0; tries < 2; tries++) {
-    if (await deps.kv.create(slot, { v: 1, player })) return 'created';
+    if (await deps.kv.create(slot, reservation)) return 'created';
     const holder = await deps.kv.get(slot);
     if (!holder) continue; // freed between the two calls: try once more
     if (isRemoved(holder.value)) return fail(422, 'name-blocked', NAME_REFUSED);
-    if (ownerOf(holder.value) === player) return 'held';
+    const owner = ownerOf(holder.value);
+    if (owner === player) return 'held';
+    // Held for over two days by an id with no record and no record of sentences shown: nobody can reach it (AM.53, AM.60).
+    if (owner && (await abandoned(holder.value, owner, deps)) && (await deps.kv.replace(slot, reservation, holder.etag))) return 'created';
     break;
   }
   return fail(409, 'name-taken', 'Someone else has that name. Please choose another.');
@@ -453,7 +452,7 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   }
   const result = await countScore(marked, player, name, deps);
   // A send again under another name: the name the earlier send took is given back (review round 3, AM.34).
-  if (run.submittedName && nameKey(run.submittedName) !== nameKey(name)) await releaseName(run.submittedName, player, deps);
+  if (run.submittedName && nameKey(run.submittedName) !== nameKey(name)) await releaseName(deps.kv, run.submittedName, player);
   return json(200, result);
 }
 
@@ -470,9 +469,9 @@ async function countScore(run: Run, player: string, name: string, deps: Deps): P
     oldName = prev ? prev.name : null;
     const best = { ...(prev ? prev.best : {}) };
     best[run.mode] = Math.max(best[run.mode] ?? 0, run.streak);
-    return { v: 1, name, best, createdAt: prev ? prev.createdAt : now, updatedAt: now };
+    return { v: 1, name, best, createdAt: prev ? prev.createdAt : now, updatedAt: now, playedAt: now };
   });
-  if (oldName !== null && nameKey(oldName) !== nameKey(name)) await releaseName(oldName, player, deps);
+  if (oldName !== null && nameKey(oldName) !== nameKey(name)) await releaseName(deps.kv, oldName, player);
 
   const endedAt = run.endedAt ?? now;
   const entry: StoredEntry = { player, name, best: run.streak, at: endedAt };
@@ -528,7 +527,9 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
       const a = acc?.best[m];
       if (a !== undefined) best[m] = Math.max(a, best[m] ?? 0);
     }
-    return { v: 1, name: acc?.name ?? dev.name, best, createdAt: acc?.createdAt ?? dev.createdAt, updatedAt: now };
+    // A merge changes the record but is not play: the 12 months still count from the later of the two games (AM.52).
+    const playedAt = later(acc ? (acc.playedAt ?? acc.updatedAt) : null, dev.playedAt ?? dev.updatedAt);
+    return { v: 1, name: acc?.name ?? dev.name, best, createdAt: acc?.createdAt ?? dev.createdAt, updatedAt: now, ...(playedAt ? { playedAt } : {}) };
   });
   const name = merged.written ? merged.value.name : null;
   if (dev.name) {
@@ -536,7 +537,7 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
     const hit = await deps.kv.get(slot);
     if (hit && ownerOf(hit.value) === device) {
       const keeps = name !== null && nameKey(name) === nameKey(dev.name);
-      if (keeps) await deps.kv.replace(slot, { v: 1, player: account }, hit.etag);
+      if (keeps) await deps.kv.replace(slot, { v: 1, player: account, at: now }, hit.etag);
       else await deps.kv.delete(slot);
     }
   }
@@ -550,9 +551,10 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
   await markMoved(device, account, deps);
 }
 
-/** Where a device's records went, so a game it began before signing in keeps recording, under the account. */
+/** Where a device's records went, and when, so a game it began before then keeps recording, under the account. */
 async function markMoved(device: string, account: string, deps: Deps): Promise<void> {
-  await update(deps.kv, `moved/${device}`, (cur) => (movedTo(cur) === account ? undefined : { v: 1, to: account }));
+  const at = deps.now().toISOString();
+  await update(deps.kv, `moved/${device}`, () => ({ v: 1, to: account, at }));
 }
 
 /** The device's record of sentences shown joins the account's, mode by mode; true when any moved. */
@@ -562,7 +564,13 @@ async function adoptSeen(device: string, account: string, deps: Deps): Promise<b
     const from = await deps.kv.get(seenKey(device, mode));
     if (!from) continue;
     const pool = poolOf(deps.puzzles, mode);
-    await update(deps.kv, seenKey(account, mode), (cur) => ({ v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool) }));
+    // The later of the two records' times, not the merge's: a sign-in alone does not restart the 12 months (AM.52).
+    const fromAt = (from.value as { at?: unknown } | null)?.at;
+    await update(deps.kv, seenKey(account, mode), (cur) => {
+      const curAt = (cur as { at?: unknown } | null)?.at;
+      const at = later(typeof curAt === 'string' ? curAt : null, typeof fromAt === 'string' ? fromAt : null) ?? deps.now().toISOString();
+      return { v: 1, ids: recordsMerged(idsOf(cur), idsOf(from.value), pool), at };
+    });
     await deps.kv.delete(seenKey(device, mode));
     moved = true;
   }
@@ -577,78 +585,73 @@ async function me(req: Request, body: Record<string, unknown>, deps: Deps): Prom
   return json(200, out);
 }
 
-/** Every board that can hold an entry: each mode's all-time board and the weeks the cleanup keeps (an hour's lag included). */
-function boardsKept(now: Date): string[] {
-  const weeks = new Set<string>();
-  for (let back = 0; back <= KEEP_WEEKS + 1; back++) weeks.add(isoWeek(new Date(now.getTime() - back * 7 * 86_400_000)));
-  return MODES.flatMap((mode) => [boardKey(mode, 'all', ''), ...[...weeks].map((w) => boardKey(mode, 'week', w))]);
+/** The browser whose code was sent: signed out, the player; signed in, the device beside the account. */
+function browserOf(who: Who): string | null {
+  return who.signedIn ? who.device : who.player;
 }
 
 /**
  * Everything stored for this player, for Download my data (review of main,
  * AM.14): the record with its dates, the sentences shown in each game (by
  * id: an id names a sentence in the game's list, and is not the sentence),
- * and each board entry with its time. It changes nothing: signing in merges
- * on /api/me, never here.
+ * each board entry with its time, and when this browser's records moved to
+ * an account, while that note is kept (AM.39). It changes nothing: signing
+ * in merges on /api/me, never here.
  */
 async function mine(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   await slowDown('other', deps);
-  const player = await identify(req, body, deps);
+  const who = await whoIs(req, body, deps);
+  const player = who.player;
+  const browser = browserOf(who);
   const hit = await deps.kv.get(`player/${player}`);
   const record = asPlayer(hit?.value);
   const shown: MineResult['shown'] = {};
+  const shownAt: MineResult['shownAt'] = {};
   for (const mode of MODES) {
-    const ids = idsOf((await deps.kv.get(seenKey(player, mode)))?.value);
+    const value = (await deps.kv.get(seenKey(player, mode)))?.value;
+    const ids = idsOf(value);
     if (ids.length) shown[mode] = ids;
+    const at = seenAt(value);
+    if (ids.length && at !== null) shownAt[mode] = new Date(at).toISOString();
   }
+  // Every kept board, together, whether or not there is a record: an entry can outlive its record (AM.54, AM.58).
   const entries: MineResult['entries'] = [];
-  if (record) {
-    for (const key of boardsKept(deps.now())) {
-      const board = (await deps.kv.get(key))?.value;
-      const mineHere = asBoard(board).entries.find((e) => e.player === player);
-      if (!mineHere) continue;
-      const [, mode, period, week] = key.split('/') as [string, Mode, 'all' | 'week', string | undefined];
-      entries.push({ mode, period, ...(week ? { week } : {}), name: mineHere.name, best: mineHere.best, at: mineHere.at, rank: rankOf(board, player) });
-    }
-  }
+  const keys = boardsKept(deps.now());
+  // The name's reservation too: when it was taken is stored there (AM.63).
+  const [boards, slot] = await Promise.all([Promise.all(keys.map((key) => deps.kv.get(key))), record?.name ? deps.kv.get(`name/${nameKey(record.name)}`) : null]);
+  const slotAt = slot && ownerOf(slot.value) === player ? (slot.value as { at?: unknown }).at : undefined;
+  keys.forEach((key, i) => {
+    const board = boards[i]?.value;
+    const mineHere = asBoard(board).entries.find((e) => e.player === player);
+    if (!mineHere) return;
+    const [, mode, period, week] = key.split('/') as [string, Mode, 'all' | 'week', string | undefined];
+    entries.push({ mode, period, ...(week ? { week } : {}), name: mineHere.name, best: mineHere.best, at: mineHere.at, rank: rankOf(board, player) });
+  });
   const out: MineResult = {
     name: record ? record.name : null,
     best: record ? record.best : {},
     createdAt: record ? record.createdAt : null,
     updatedAt: record ? record.updatedAt : null,
+    playedAt: record ? (record.playedAt ?? record.updatedAt) : null,
+    nameTakenAt: typeof slotAt === 'string' ? slotAt : null,
     shown,
+    shownAt,
     entries,
+    movedAt: browser ? (noteOf((await deps.kv.get(`moved/${browser}`))?.value)?.at ?? null) : null,
   };
   return json(200, out);
 }
 
-/** Removes one player id everywhere: its name, its board entries, its record and its records of sentences shown. */
-async function forgetOne(id: string, deps: Deps): Promise<{ removed: boolean; record: boolean }> {
-  const recordKey = `player/${id}`;
-  const record = await deps.kv.get(recordKey);
-  const held = asPlayer(record?.value);
-  if (held?.name) await releaseName(held.name, id, deps);
-  let removed = false;
-  // A score writes the player's record before any board, so no record means no entry anywhere.
-  if (record) {
-    for (const key of boardsKept(deps.now())) {
-      removed = (await update(deps.kv, key, (cur) => withoutPlayer(cur, id))).written || removed;
-    }
-    await deps.kv.delete(recordKey);
-  }
-  for (const mode of MODES) {
-    const key = seenKey(id, mode);
-    if (await deps.kv.get(key)) {
-      await deps.kv.delete(key);
-      removed = true;
-    }
-  }
-  return { removed, record: !!record };
-}
-
 async function forget(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Response> {
   await slowDown('other', deps);
-  const { player, device } = await whoIs(req, body, deps);
+  const who = await whoIs(req, body, deps);
+  const { player, device } = who;
+  // Delete my account: the platform deletes the account only for a sign-in from the last 15 minutes, so the game
+  // removes its data only for one from the last 14, by this function's clock, before anything is touched (AM.44).
+  if (body.deleting === true && who.signedIn) {
+    const session = bearerToken(req.headers.get('authorization')) ?? '';
+    if (!recentEnough(signedInAt(session), deps.now().getTime())) return fail(403, 'reauth', SIGN_IN_AGAIN_FIRST);
+  }
   // The game on screen ends here: it would otherwise write the record of sentences shown again (AM.12).
   const openRun = runKey(body.runId);
   if (openRun) {
@@ -661,11 +664,13 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
   let forgotten = false;
   let onBoard = false;
   for (const id of ids) {
-    const r = await forgetOne(id, deps);
-    forgotten = forgotten || r.removed || r.record;
-    onBoard = onBoard || r.record;
+    const r = await forgetOne(deps.kv, id, deps.now());
+    forgotten = forgotten || r.removed;
+    onBoard = onBoard || r.onBoard;
   }
-  if (device) await deps.kv.delete(`moved/${device}`);
+  // The note that this browser's records moved to an account goes too, signed in or out (AM.39).
+  const browser = browserOf(who);
+  if (browser) await deps.kv.delete(`moved/${browser}`);
   const out: ForgetResult = { forgotten, onBoard };
   // The board the page shows, from the store, not from Netlify's edge copy of GET /api/board (review, AM.7).
   if (isMode(body.mode)) out.board = ranked((await deps.kv.get(boardKey(body.mode, body.period === 'week' ? 'week' : 'all', isoWeek(deps.now()))))?.value);

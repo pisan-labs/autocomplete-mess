@@ -128,8 +128,9 @@ done. The guide is followed apart from three points, each with its reason:
   security-definer functions guarded by a secret, which the guide avoids.
   Blobs needs no secret and no migration. letmeclaudethat (PLAN.md, section 4)
   and PasteMD use Blobs for the same reason. What it costs: no platform
-  backups, and a deletion started from another HintWise app does not reach
-  it (question 4). The store sits behind one small interface
+  backups, and a deletion started from another HintWise app did not reach
+  it at first (question 4; since 22 December 2026 the platform asks this
+  app's forget address, section 15). The store sits behind one small interface
   (`netlify/functions/lib/store.ts`), so a later move changes one file.
 - **No gateway.** The app calls no model, so section 7 does not apply.
 - **Sign-in built but switched off** until the platform's allow-list has the
@@ -189,8 +190,9 @@ The app is live. DEPLOY.md has the deploy steps and the live check.
    `autocomplete-mess` to `EXTERNAL_APP_LABELS` and redeploy `sign-in-link` and
    `delete-account` (pisanuw/claude-built-apps#114 is open for the first part).
    Switching sign-in on waits also for AM.10 and AM.16 (section 10).
-4. **Account deletion elsewhere, for PManager.** A deletion started from
-   another HintWise app does not reach this app's Blobs (platform.md, "Data a
+4. **Account deletion elsewhere: closed on 22 December 2026** (section 15:
+   the platform now asks this app's `/api/forget`). As first written: a
+   deletion started from another HintWise app does not reach this app's Blobs (platform.md, "Data a
    HintWise app keeps outside this project ... is not covered yet"): a name and
    streak numbers, no email, would stay. This app's own Delete my account and
    Forget me do remove them. Recommendation: record it as a known gap with
@@ -409,6 +411,32 @@ retention; keep level first order".
 - **AM.18:** the order stays level first, one cycle per level; nothing to
   change.
 
+## 15. Account deletion from another HintWise app (AM.15, point 2, option (i))
+
+The platform's delete-account asks this app to forget the person before it
+deletes anything (pisanuw/claude-built-apps#115, live since 13:50Z on 22
+December 2026; `platform/src/account/outside-apps.ts`): `POST /api/forget`
+with the person's session as a bearer and `{"confirm":"DELETE"}`, no browser
+code, no redirect followed, 8 seconds; only 200 with a boolean `forgotten`
+lets it go on.
+
+- `test/outside-forget.test.ts` holds that call on the real handler: the
+  account's data removed (200 `forgotten: true`), a repeat (200 `false`),
+  a browser's records that moved to the account at sign-in removed with it,
+  a browser that never signed in left alone (its own Forget me removes it),
+  and no 200 for a refused session (401), an auth service that cannot answer
+  or hangs (503, inside 2.5 s), a store failure part-way (503: the board
+  entries are gone, the record and the name are left, and a retry finishes)
+  or a limit (429). The same file, apart from the limits, passes on main's
+  4b90817, the code deployed when the platform went live.
+- The page, the README and DEPLOY.md now say what is true: a deletion from
+  any HintWise app removes the name and streaks here, the account stays if
+  this game cannot confirm in time, and a browser's signed-out play stays
+  with that browser until it signs in.
+- Not checked live: a real account deleted from another app. That is one
+  write to production, the owner's or PManager's to make (DEPLOY.md, live
+  check 4).
+
 ## 16. The follow-ups review, round 2: AM.50 to AM.57
 
 - **AM.50 (major):** the morning runs remove a batch of players together
@@ -491,3 +519,64 @@ retention; keep level first order".
 - **Left for a pull request after #6:** AM.68 (the sweep deletes without
   reading again), AM.70 (one old entry takes the id's newer ones too) and
   AM.71's tests.
+
+## 20. After #6: AM.68, AM.70, AM.71's tests
+
+- **AM.68:** the stranded sweep reads each id again just before it goes, as
+  the players' sweep does (AM.54): a record written since, or a record of
+  sentences written or changed since (a start), keeps the id. Tests: a score
+  and a start between the two reads. What remains is the same window the
+  players' sweep has: a score that lands inside `forgetMany`'s own writes.
+- **AM.70:** an id with no record goes only once the latest of its all-time
+  entries, across the four boards, is older than 12 months; an entry whose
+  time cannot be read counts as set now.
+- **AM.71:** tests for the five reverts round 5 found passing: `forgetMany`
+  frees the names before it deletes the records; an undated record of
+  sentences keeps a stranded id; the stranded sweep frees the name and
+  deletes the records of sentences (round 6's test); `mine` gives no time for
+  a reservation someone else holds. The header of `cleanup.ts` names the
+  stranded sweep (point 5).
+- **Not done:** round 6's note, a cursor kept between runs so the two
+  12-month sweeps make one full pass in ceil(keys / keys per run) runs instead
+  of starting at a random place. Every key is reached either way.
+
+## 22. Pull request #7, round 2: AM.72 to AM.75
+
+- **AM.72:** the deletion sentences on the page and in the README hold for
+  both ways in, this game's own Delete my account and a deletion from another
+  app: the name and streaks go from every board here, with the record of
+  sentences shown, first; if this game cannot confirm that, the account is
+  not deleted and the person is told so. Only the README names the 8 seconds
+  the sign-in service waits.
+- **AM.73, fix 1:** after its board writes, a score reads its record again;
+  if a Forget me or an account deletion removed it meanwhile, the score takes
+  off what it wrote (entries and name, `forgetOne`) and answers 409
+  `forgotten`, and the page does not offer to send it again. Left: a Forget
+  me whose last step, the record's delete, comes after that read (the
+  stranded sweep removes the entry 12 months on; a test holds that), and a
+  score after the platform's 200 and before the sign-in is deleted (fix 2,
+  a short note per deleted account, not done).
+- **AM.74:** the platform's forget call (a session and `confirm: "DELETE"`)
+  is counted per account, FORGETS_PER_ACCOUNT_HOUR (30) an hour, once the
+  session is checked (limits.ts).
+- **AM.75:** the store-failure test says what is left (board entries gone,
+  record and name kept) and that a retry finishes; section 15 says the same;
+  `src/signin.ts`'s comment says why the page still goes first.
+
+## 23. Pull request #7, round 3: AM.77 and AM.78
+
+- **AM.78:** the README and the page now list the count kept for the
+  platform's forget call: per account, under a scrambled form of its id, for
+  the hour, also for people who never played here; the sentence says that
+  every count goes within about an hour after its hour ends.
+  `test/outside-forget.test.ts` pins both.
+- **AM.77:** a score whose record vanished between its writes and its second
+  read now looks for the note a sign-in in another tab leaves (`moved/`). If
+  the note was written after the game began and the account still has a
+  record, the score's two entries go to the account (under the account's
+  name, else this score's) and the answer is the account's, 200. Otherwise it
+  is a Forget me or a deletion, as in round 2: 409 `forgotten`. Tests: the
+  sign-in inside the board write and after it, an account with its own name,
+  a note from before the game, and an account whose record is gone too.
+- **Left:** AM.73's second window (a score after the platform's 200 and
+  before the sign-in is deleted), as in section 22.

@@ -8,7 +8,13 @@
  *   codes still meets a wall;
  * - names on the board: as many per address as games, since each needs a
  *   finished game (review, AM.27);
- * - the player's own data and Forget me: OTHER_PER_ADDRESS_HOUR per address.
+ * - the player's own data and Forget me: OTHER_PER_ADDRESS_HOUR per address;
+ * - the platform's forget call at an account deletion (a session and
+ *   `confirm: "DELETE"`): FORGETS_PER_ACCOUNT_HOUR per account, counted once
+ *   the session is checked; the address is counted only for a session that is
+ *   refused or cannot be checked (AM.74). The count is kept under the
+ *   account's hash, also for people who never played here, and goes with the
+ *   hour's other counts; the privacy text says so (AM.78).
  *
  * An address's count is spread over SHARDS keys, each with its share of the
  * limit, and a request adds to one chosen at random (the next, when it is
@@ -30,6 +36,8 @@ export const STARTS_PER_HOUR = 120;
 export const STARTS_PER_ADDRESS_HOUR = 2_000;
 export const SCORES_PER_ADDRESS_HOUR = STARTS_PER_ADDRESS_HOUR;
 export const OTHER_PER_ADDRESS_HOUR = 600;
+/** The platform's forget calls for one account in an hour; a forget can be repeated, so a few retries are plenty. */
+export const FORGETS_PER_ACCOUNT_HOUR = 30;
 export const SHARDS = 8;
 /** Tries on a busy counter before the request is let through. */
 const TRIES = 10;
@@ -117,6 +125,12 @@ export async function addressWithin(kind: Kind, ip: string | undefined, deps: Li
     if (result === 'busy') return letThrough(kind, deps);
   }
   return false;
+}
+
+/** Counts the platform's forget call for this account (a hash already); false when it has had its share this hour. */
+export async function accountWithin(account: string, deps: LimitDeps): Promise<boolean> {
+  const result = await add(`rate/${hourOf(deps.now())}/forget-account/${account.slice(0, 16)}`, FORGETS_PER_ACCOUNT_HOUR, deps);
+  return result === 'busy' ? letThrough('account', deps) : result === 'counted';
 }
 
 /** Counts a new game for this player (a hash already); false when they have had their share this hour. */

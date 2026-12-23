@@ -38,9 +38,15 @@ no head start.
 - **Which entry is yours:** a random code your browser keeps. If you sign in
   with your HintWise account, the account is
   used instead, so your name and streaks follow you to any device. The board
-  never shows your email. Deleting your HintWise account from another
-  HintWise app does not reach this game: remove your name and streaks here
-  first, with Forget me while signed in, or this game's Delete my account.
+  never shows your email. Deleting your HintWise account, here or in any
+  other HintWise app, first removes your name and streaks from every board
+  here, and the record of sentences you have been shown. If this game cannot
+  confirm that (from another app, the sign-in service waits 8 seconds for
+  it), your account is not deleted, and you are told so and asked to try
+  again. What a browser
+  played signed out stays with that browser until you sign in there, which
+  moves it to your account; the sign-in service cannot reach it before
+  then, so to remove it without signing in, use Forget me in that browser.
   Signed out, Forget me removes only what this browser holds.
 - **Games:** which sentences you have seen and your streak, kept on the
   server so that answers never reach your browser early, and, once a game is
@@ -61,10 +67,13 @@ no head start.
   moment goes on counting.
 - **To limit abuse,** the games your browser (or account) and your internet
   address start in an hour are counted, and so are the other requests from
-  your address (names on the board, Download my data, Forget me). The address is kept only as part of a
-  scramble mixed with a random value made for that hour; both are deleted
-  within about an hour after the hour ends, and after that the scramble can't
-  be turned back into the address.
+  your address (names on the board, Download my data, Forget me); and when
+  your HintWise account is deleted, the requests to forget it here are
+  counted for that account (under a scrambled form of its id) for that hour,
+  also if you never played here. The address is kept only as part of a
+  scramble mixed with a random value made for that hour. All these counts,
+  and that random value, are deleted within about an hour after the hour
+  ends, and after that the scramble can't be turned back into the address.
 - All of the above is kept in Netlify Blobs, the storage of the site’s host.
   Your HintWise account itself (your email address, and the profile the
   sign-in panel makes) is kept by HintWise's sign-in service. Your browser

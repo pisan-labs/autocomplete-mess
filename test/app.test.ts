@@ -1086,3 +1086,19 @@ describe('the follow-ups review, round 4, on the page (AM.63, AM.65)', () => {
     expect(text('forget-status')).toBe('Downloaded: everything stored for you.');
   });
 });
+
+describe('round 2 of #7, on the page (AM.73)', () => {
+  it('offers no second send when the score answers that the player was forgotten in the meantime', async () => {
+    const h = harness();
+    const real = routed(h);
+    setup({ api: { ...real, score: async () => Promise.reject(new ApiError(409, 'forgotten', 'Your name and streaks were removed just now, so this game is not on the board.')) } }, h);
+    await startGame('sayings', 'type');
+    await guess(answerOf(text('mess')));
+    click('give-up');
+    await vi.waitFor(() => expect(visible('name-form')).toBe(true));
+    $<HTMLInputElement>('name').value = 'Ada';
+    submit('name-form');
+    await vi.waitFor(() => expect(text('name-status')).toBe('Your name and streaks were removed just now, so this game is not on the board.'));
+    expect(visible('name-form')).toBe(false);
+  });
+});

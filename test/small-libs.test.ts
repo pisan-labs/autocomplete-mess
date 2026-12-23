@@ -4,6 +4,7 @@ import { bearerToken, supabaseUser } from '../netlify/functions/lib/auth';
 import { isBlockedName } from '../netlify/functions/lib/blocklist';
 import { BATCH, BUDGET_MS, cleanup, KEEP_WEEKS, RETAIN_MONTHS, RETENTION_HOURS } from '../netlify/functions/lib/cleanup';
 import { isToken, newRunId, randomId, runKey, sha256Hex } from '../netlify/functions/lib/ids';
+import { forgetMany } from '../netlify/functions/lib/records';
 import { MemoryKV, type KV } from '../netlify/functions/lib/store';
 import { isMode, modeOf, MODES, splitMode, deckOfMode } from '../src/shared/api';
 import { base64url } from '../src/shared/b64';
@@ -620,5 +621,70 @@ describe('the follow-ups review, round 5, in the cleanup (AM.69)', () => {
     expect((await cleanup(counting, RUN)).players).toBe(0);
     expect(read.filter((k) => k.startsWith('seen/'))).toEqual([]);
     expect(((await kv.get('board/sayings-type/all'))?.value as { entries: unknown[] }).entries).toHaveLength(1);
+  });
+});
+
+describe('the follow-ups after #6, in the cleanup (AM.70, AM.71)', () => {
+  const RUN = new Date('2027-12-22T03:10:00Z');
+  const entries = async (kv: KV, mode: string) => ((await kv.get(`board/${mode}/all`))?.value as { entries: { player: string }[] }).entries;
+
+  it('keeps an id with no record while any of its all-time entries is within the 12 months, and removes all once the latest is older (AM.70)', async () => {
+    const kv = new MemoryKV();
+    await kv.create('board/sayings-type/all', { v: 1, entries: [{ player: 'x', name: 'Xa', best: 2, at: '2026-11-01T00:00:00.000Z' }] });
+    await kv.create('board/texts-type/all', { v: 1, entries: [{ player: 'x', name: 'Xa', best: 1, at: '2027-10-20T00:00:00.000Z' }] });
+    expect((await cleanup(kv, RUN)).players).toBe(0);
+    expect(await entries(kv, 'sayings-type')).toHaveLength(1);
+    expect(await entries(kv, 'texts-type')).toHaveLength(1);
+    // The run 12 months after the newer one.
+    expect((await cleanup(kv, new Date('2028-10-21T03:10:00Z'))).players).toBe(1);
+    expect(await entries(kv, 'sayings-type')).toEqual([]);
+    expect(await entries(kv, 'texts-type')).toEqual([]);
+  });
+
+  it('counts an entry whose time cannot be read as set now, whichever board it is on', async () => {
+    for (const [first, second] of [
+      ['2026-01-01T00:00:00.000Z', 'not a time'],
+      ['not a time', '2026-01-01T00:00:00.000Z'],
+    ]) {
+      const kv = new MemoryKV();
+      await kv.create('board/sayings-type/all', { v: 1, entries: [{ player: 'x', name: 'Xa', best: 2, at: first }] });
+      await kv.create('board/texts-type/all', { v: 1, entries: [{ player: 'x', name: 'Xa', best: 1, at: second }] });
+      expect((await cleanup(kv, RUN)).players, first).toBe(0);
+      expect(await entries(kv, 'sayings-type'), first).toHaveLength(1);
+    }
+  });
+
+  it('keeps an old stranded entry whose id has a record of sentences with no readable time (AM.71)', async () => {
+    const kv = new MemoryKV();
+    await kv.create('board/sayings-type/all', { v: 1, entries: [{ player: 'x', name: 'Xa', best: 2, at: '2026-01-01T00:00:00.000Z' }] });
+    await kv.create('seen/x/texts-type', { v: 1, ids: ['t1'] });
+    expect((await cleanup(kv, RUN)).players).toBe(0);
+    expect(await entries(kv, 'sayings-type')).toHaveLength(1);
+  });
+
+  it('removes a batch with the names freed before the records, so a failure part-way leaves each record (AM.71)', async () => {
+    const kv = new MemoryKV();
+    await kv.create('player/p', { v: 1, name: 'Ada', best: { 'sayings-type': 1 }, createdAt: 'x', updatedAt: 'x' });
+    await kv.create('name/ada', { v: 1, player: 'p' });
+    const ops: string[] = [];
+    let fail = false;
+    const watching: KV = {
+      ...kv,
+      get: (k) => kv.get(k),
+      create: (k, v) => kv.create(k, v),
+      replace: (k, v, e) => kv.replace(k, v, e),
+      keys: (p) => kv.keys(p),
+      delete: async (k) => {
+        if (fail && k.startsWith('name/')) throw new Error('store down');
+        ops.push(k);
+        return kv.delete(k);
+      },
+    };
+    fail = true;
+    await expect(forgetMany(watching, [{ id: 'p', name: 'Ada', seen: [] }])).rejects.toThrow('store down');
+    expect(await kv.get('player/p')).not.toBeNull();
+    fail = false;
+    await forgetMany(watching, [{ id: 'p', name: 'Ada', seen: [] }]);
+    expect(ops).toEqual(['name/ada', 'player/p']);
   });
 });

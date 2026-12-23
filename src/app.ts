@@ -382,6 +382,9 @@ export function mountApp(doc: Document, deps: AppDeps): AppHandle {
         ui.nameForm.hidden = false;
         ui.name.value = cleanName(raw);
         ui.name.focus();
+      } else if (code === 'forgotten') {
+        // A Forget me in another tab removed this score as it went on: sending again would put it back (AM.73).
+        ui.nameForm.hidden = true;
       } else if (code !== 'already-submitted' && code !== 'not-your-game') {
         ui.nameForm.hidden = false;
       }

@@ -36,7 +36,7 @@ const KILLING = [
 const BURIAL = [
   ...['grave', 'graves', 'bury', 'buries', 'buried', 'burying', 'burial', 'burials'],
   ...['coffin', 'coffins', 'coffined', 'coffining', 'corpse', 'corpses', 'funeral', 'funerals'],
-  ...['gravestone', 'gravestones', 'graveyard', 'graveyards', 'tombstone', 'tombstones', 'cemetery', 'cemeteries', 'morgue', 'morgues', 'mortuary', 'gallows'],
+  ...['gravestone', 'gravestones', 'graveyard', 'graveyards', 'tombstone', 'tombstones', 'cemetery', 'cemeteries', 'morgue', 'morgues', 'mortuary', 'mortuaries', 'gallows'],
 ];
 const BLOOD = [
   ...['blood', 'bloods', 'blooded', 'blooding', 'bloody', 'bloodied', 'bloodier', 'bloodies', 'bloodiest', 'bloodying', 'bloodshed'],

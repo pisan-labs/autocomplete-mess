@@ -500,8 +500,10 @@ retention; keep level first order".
   killing, hurting someone or a weapon, and the slurs the nickname filter
   (`isOffensiveName`) passes: it is tuned for names and lets through
   "cripple", "midget", "imbecile", "cretin", "moron" and "queer" (review of
-  #8, AM.83). Every form is named, not made by a suffix rule, which would
-  also drop "did", "ward" and "raps" (AM.82). Words whose first everyday
+  #8, AM.83). Forms are named, not made by a suffix rule, which would also
+  drop "did", "ward" and "raps" (AM.82); the forms and compounds a scan of
+  the generator's word pool finds are named, and `scripts/grim-scan.mts`
+  runs that scan again when words are added (AM.87). Words whose first everyday
   sense is harmless stay (fire, shot, cut, sick, beat, hurt); the header says
   where the line falls (AM.84). `test/grim-words.test.ts` holds the list.
 - `scripts/make-decoys.mts` drops them after each word has drawn its seeded
@@ -520,6 +522,10 @@ retention; keep level first order".
   sniper, revolver, explosives, lethal, fatal, cemetery, morgue, gallows,
   incest) (AM.85, AM.86). None was in a wrong choice: `npm run decoys --
   --all` changed no row.
+- Round 4 added "rapist" and "rapists" (AM.87) and the rest of AM.86 (tomb,
+  executioner, decapitate, mutilate, maim, ammunition, dynamite, carnage,
+  casualty, guillotine, suffocate, explosion, with their forms; "warrior"
+  stays). No row changed. The texts no longer claim the list is complete.
 - Not changed: the answers, and the hand-written messes. A few messes use
   "war", "hit", "bury", "knife", "fight" or "punch" as autocorrect slips
   (s028, s049, s119, s216, s247, s337, s399, s734, s775, t118, t181, t188,

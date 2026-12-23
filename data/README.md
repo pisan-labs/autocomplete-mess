@@ -47,11 +47,14 @@ Each row:
   SCOWL's notice is at the end of this file).
   Where the script finds no two places, it says so: change the mess, or write
   the three by hand in the same shape, which the script then keeps.
-  The script never picks a word whose everyday meaning is death, killing,
-  hurting someone or a weapon, or a slur (`scripts/grim-words.ts`; owner's
-  default, 23 December 2026: the game is offered as a class warm-up). Every
-  form and compound is named in the list ("rapes", "burying", "fought",
-  "gunshot", "graveyard"), and
+  The script does not pick the words on `scripts/grim-words.ts`, a list of
+  words whose everyday meaning is death, killing, hurting someone or a
+  weapon, and of slurs (owner's default, 23 December 2026: the game is
+  offered as a class warm-up). Forms
+  are named in the list, not made by a rule ("rapes", "burying", "fought",
+  "gunshot"): the forms and compounds found by a scan of the generator's word
+  pool are named; run the scan again when adding words
+  (`npx tsx scripts/grim-scan.mts`). And
   `test/grim-words.test.ts` holds the forms and the near words that stay
   ("grapes", "did", "ward"). Words with a harmless everyday meaning (fire,
   shot, cut, sick) stay. Those words are left out after each has drawn its

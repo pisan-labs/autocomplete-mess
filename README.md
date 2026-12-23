@@ -68,9 +68,9 @@ no head start.
 - **To limit abuse,** the games your browser (or account) and your internet
   address start in an hour are counted, and so are the other requests from
   your address (names on the board, Download my data, Forget me); and when
-  your HintWise account is deleted, the requests to forget it here are
-  counted for that account (under a scrambled form of its id) for that hour,
-  also if you never played here. The address is kept only as part of a
+  your HintWise account is deleted, or someone tries to delete it, the
+  requests to forget it here are counted for that account (under a scrambled
+  form of its id) for that hour, also if you never played here. The address is kept only as part of a
   scramble mixed with a random value made for that hour. All these counts,
   and that random value, are deleted within about an hour after the hour
   ends, and after that the scramble can't be turned back into the address.

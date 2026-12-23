@@ -1694,3 +1694,161 @@ describe('round 3 of #7: a score that crosses a sign-in in another tab (AM.77)',
     expect(await entries(h, 'board/sayings-type/all')).toEqual([]);
   });
 });
+
+describe('after #7: the order of the moved note, and a deletion behind a followed score (AM.79, AM.80)', () => {
+  const GOOD = { authorization: 'Bearer good.session.token' };
+  const device = (t: string) => sha256Hex(`player:${t}`);
+  const account = () => sha256Hex(`user:${USER_ID}`);
+  const entries = async (h: ReturnType<typeof harness>, key: string) => ((await h.kv.get(key))?.value as { entries: { player: string; name: string }[] } | undefined)?.entries ?? [];
+  const opened = () => {
+    let open: () => void = () => {};
+    const done = new Promise<void>((r) => (open = r));
+    return { open, done };
+  };
+
+  it('a score that finds the record gone while a sign-in finishes finds the note too, and follows it (AM.80)', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 2);
+    const id = await device(TOKEN_A);
+    const real = h.kv;
+    const deleted = opened();
+    const gate = opened();
+    let armed = true;
+    let signIn: Promise<unknown> = Promise.resolve();
+    h.deps.kv = {
+      get: async (k) => {
+        // The sign-in starts inside the score's board write, and the score goes on once the sign-in has deleted the browser's record.
+        if (armed && k === 'board/sayings-type/all') {
+          armed = false;
+          signIn = h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+          await deleted.done;
+        }
+        return real.get(k);
+      },
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: async (k) => {
+        await real.delete(k);
+        if (k === `player/${id}`) {
+          deleted.open();
+          await gate.done;
+        }
+      },
+      keys: (p) => real.keys(p),
+    };
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    gate.open();
+    await signIn;
+    h.deps.kv = real;
+    expect(r.status).toBe(200);
+    expect((await entries(h, 'board/sayings-type/all')).map((e) => e.player)).toEqual([await account()]);
+  });
+
+  it('does not follow a note written after the game began but before this score was sent (AM.80)', async () => {
+    const h = harness();
+    const id = await device(TOKEN_A);
+    // The account has a record of its own, so only the note's time decides.
+    await h.kv.create(`player/${await account()}`, { v: 1, name: 'Acc', best: { 'texts-type': 1 }, createdAt: 'x', updatedAt: 'x' });
+    const start = await h.call('POST', '/api/runs', { mode: 'sayings-type', token: TOKEN_A });
+    const runId = start.body.runId as string;
+    await h.call('POST', '/api/runs/guess', { runId, guess: answerOf((start.body.puzzle as { mess: string }).mess) });
+    // Signed in in the middle of the game (the note is written now), then out again; the game is finished and sent later.
+    await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+    expect(await h.kv.get(`moved/${id}`)).not.toBeNull();
+    h.clock.now = new Date(h.clock.now.getTime() + 60_000);
+    await h.call('POST', '/api/runs/give-up', { runId });
+    const real = h.kv;
+    let armed = true;
+    h.deps.kv = {
+      // The record goes inside the score's board write, as a Forget me in another tab would take it.
+      get: async (k) => {
+        if (armed && k === 'board/sayings-type/all') {
+          armed = false;
+          await real.delete(`player/${id}`);
+        }
+        return real.get(k);
+      },
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: (k) => real.delete(k),
+      keys: (p) => real.keys(p),
+    };
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    h.deps.kv = real;
+    expect(r.status).toBe(409);
+    expect(await entries(h, 'board/sayings-type/all')).toEqual([]);
+  });
+
+  it('Forget me deletes the moved note before the records (AM.80)', async () => {
+    const h = harness();
+    const id = await device(TOKEN_A);
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    await h.kv.create(`moved/${id}`, { v: 1, to: await account(), at: h.clock.now.toISOString() });
+    const real = h.kv;
+    const ops: string[] = [];
+    h.deps.kv = { ...real, get: (k) => real.get(k), create: (k, v) => real.create(k, v), replace: (k, v, e) => real.replace(k, v, e), keys: (p) => real.keys(p), delete: (k) => (ops.push(k), real.delete(k)) };
+    await h.call('POST', '/api/forget', { token: TOKEN_A });
+    expect(ops.indexOf(`moved/${id}`)).toBeGreaterThanOrEqual(0);
+    expect(ops.indexOf(`moved/${id}`)).toBeLessThan(ops.indexOf(`player/${id}`));
+  });
+
+  it('takes a followed entry off again when the account’s deletion deletes its record behind the move (AM.79)', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 2);
+    const acc = await account();
+    const real = h.kv;
+    const who = new AsyncLocalStorage<string>();
+    let phase: 'before' | 'signing-in' | 'signed-in' = 'before';
+    let reads = 0;
+    let deletion: Promise<{ status: number; body: Record<string, unknown> }> = Promise.resolve({ status: 0, body: {} });
+    const atDelete = opened();
+    const gate = opened();
+    const recordGone = opened();
+    h.deps.kv = {
+      get: async (k) => {
+        // P6: the sign-in lands inside the score's board write.
+        if (phase === 'before' && k === 'board/sayings-type/all') {
+          phase = 'signing-in';
+          await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD);
+          phase = 'signed-in';
+        }
+        if (phase === 'signed-in' && k === `player/${acc}` && who.getStore() !== 'deletion') {
+          reads++;
+          // The score's first read of the account: the deletion starts, and waits at its record's delete.
+          if (reads === 1) {
+            deletion = who.run('deletion', () => h.call('POST', '/api/forget', { confirm: 'DELETE' }, GOOD)) as typeof deletion;
+            await atDelete.done;
+          }
+          // Its read after the move: the deletion deletes the record first.
+          if (reads === 2) {
+            gate.open();
+            await recordGone.done;
+          }
+        }
+        return real.get(k);
+      },
+      create: (k, v) => real.create(k, v),
+      replace: (k, v, e) => real.replace(k, v, e),
+      delete: async (k) => {
+        if (k === `player/${acc}` && who.getStore() === 'deletion') {
+          atDelete.open();
+          await gate.done;
+          await real.delete(k);
+          recordGone.open();
+          return;
+        }
+        return real.delete(k);
+      },
+      keys: (p) => real.keys(p),
+    };
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    const d = await deletion;
+    h.deps.kv = real;
+    expect(reads).toBe(2);
+    expect(d.body).toMatchObject({ forgotten: true });
+    expect(r.status).toBe(409);
+    expect(await real.get(`player/${acc}`)).toBeNull();
+    expect(await entries(h, 'board/sayings-type/all')).toEqual([]);
+    expect(await entries(h, `board/sayings-type/week/${isoWeek(h.clock.now)}`)).toEqual([]);
+  });
+});

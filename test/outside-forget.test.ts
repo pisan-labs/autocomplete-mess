@@ -221,8 +221,8 @@ describe('what the page and the README say about it', () => {
     expect(page).toContain('If this game cannot confirm that, your account is not deleted, and you are told so and asked to try again.');
     expect(readme).toContain('If this game cannot confirm that (from another app, the sign-in service waits 8 seconds for it), your account is not deleted, and you are told so and asked to try again.');
     expect(page).toContain('What a browser played signed out stays with that browser until you sign in there');
-    // The platform's call is counted per account, also for people who never played here, and the count goes with the others (AM.78).
-    const counted = 'and when your HintWise account is deleted, the requests to forget it here are counted for that account (under a scrambled form of its id) for that hour, also if you never played here.';
+    // The platform's call is counted per account, also for people who never played here and for a deletion that fails, and the count goes with the others (AM.78, AM.81).
+    const counted = 'and when your HintWise account is deleted, or someone tries to delete it, the requests to forget it here are counted for that account (under a scrambled form of its id) for that hour, also if you never played here.';
     expect(page).toContain(counted);
     expect(readme).toContain(counted);
     expect(page).toContain('All these counts are deleted within about an hour after their hour ends');

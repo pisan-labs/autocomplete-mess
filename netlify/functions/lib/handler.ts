@@ -42,7 +42,7 @@ import { cleanName, nameKey, nameProblem } from '../../../src/shared/name';
 import { recentEnough, signedInAt, SIGN_IN_AGAIN_FIRST } from '../../../src/shared/session-age';
 import { bearerToken, sessionShaped, type VerifyUser } from './auth';
 import { isBlockedName } from './blocklist';
-import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withScore, type StoredEntry } from './board';
+import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, withoutPlayer, withScore, type StoredEntry } from './board';
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { accountWithin, addressWithin, playerWithin } from './limits';
@@ -421,6 +421,8 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   if (problem) return fail(422, 'bad-name', problem);
   const name = cleanName(body.name);
   if (isBlockedName(name)) return fail(422, 'name-blocked', NAME_REFUSED);
+  // When this send began: only a sign-in after it can have moved the record this send writes (AM.80).
+  const sent = deps.now().toISOString();
   await slowDown('score', deps);
   const { player, device } = await whoMerged(req, body, deps);
 
@@ -457,7 +459,7 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   // and the name this score just wrote go too, so none stays under a player who asked to be forgotten (AM.73, AM.64).
   if (!(await deps.kv.get(`player/${player}`))) {
     // Unless a sign-in in another tab moved the record to the account meanwhile: then the score follows it (AM.77).
-    const followed = await followMove(marked, player, name, deps);
+    const followed = await followMove(marked, player, name, sent, deps);
     if (followed) return json(200, followed);
     await forgetOne(deps.kv, player, deps.now());
     return fail(409, 'forgotten', 'Your name and streaks were removed just now, so this game is not on the board.');
@@ -467,14 +469,16 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
 
 /**
  * When a sign-in in another tab moved this player's record to an account
- * (adopt, and its note) after this game began, and that account still has a
- * record, the score's two entries go to the account under its name (this
- * score's, if it has none), and the answer is the account's. Null otherwise
- * (AM.77).
+ * (adopt, and its note) after this send began (`sent`, AM.80), and that
+ * account still has a record, the score's two entries go to the account
+ * under its name (this score's, if it has none), and the answer is the
+ * account's. Null otherwise (AM.77). The account's record is read again after
+ * the move: a deletion of the account sweeps the boards first and the record
+ * last, so an entry moved behind its sweep is taken off again (AM.79).
  */
-async function followMove(run: Run, player: string, name: string, deps: Deps): Promise<ScoreResult | null> {
+async function followMove(run: Run, player: string, name: string, sent: string, deps: Deps): Promise<ScoreResult | null> {
   const note = noteOf((await deps.kv.get(`moved/${player}`))?.value);
-  if (!note || note.to === player || Date.parse(note.at) < Date.parse(run.startedAt)) return null;
+  if (!note || note.to === player || Date.parse(note.at) < Date.parse(sent)) return null;
   const account = asPlayer((await deps.kv.get(`player/${note.to}`))?.value);
   if (!account) return null;
   const week = isoWeek(new Date(run.endedAt ?? deps.now().toISOString()));
@@ -483,6 +487,10 @@ async function followMove(run: Run, player: string, name: string, deps: Deps): P
   const move = (cur: unknown) => withMerged(cur, player, note.to, shown);
   const all = (await update(deps.kv, boardKey(run.mode, 'all', week), move)).value;
   const wk = (await update(deps.kv, boardKey(run.mode, 'week', week), move)).value;
+  if (!(await deps.kv.get(`player/${note.to}`))) {
+    for (const period of ['all', 'week'] as const) await update(deps.kv, boardKey(run.mode, period, week), (cur) => withoutPlayer(cur, note.to));
+    return null;
+  }
   const shownWeek = week === thisWeek ? wk : (await deps.kv.get(boardKey(run.mode, 'week', thisWeek)))?.value;
   return {
     mode: run.mode,
@@ -588,8 +596,9 @@ async function adopt(device: string, account: string, deps: Deps): Promise<void>
     }
   }
   await adoptSeen(device, account, deps);
-  await deps.kv.delete(`player/${device}`);
+  // The note first, so a score that finds the record gone finds the note too (AM.80).
   await markMoved(device, account, deps);
+  await deps.kv.delete(`player/${device}`);
 }
 
 /** Where a device's records went, and when, so a game it began before then keeps recording, under the account. */
@@ -722,6 +731,10 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
   // Signed in with this device's token too: the device is forgotten with the account, whether or not
   // its records were ever merged, so Forget me and Delete my account strand nothing (review, AM.10).
   const ids = device && device !== player ? [player, device] : [player];
+  // The note that this browser's records moved to an account goes too, signed in or out (AM.39), and first,
+  // so a score crossing this Forget me does not follow it to the account (AM.80).
+  const browser = browserOf(who);
+  if (browser) await deps.kv.delete(`moved/${browser}`);
   let forgotten = false;
   let onBoard = false;
   for (const id of ids) {
@@ -729,9 +742,6 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
     forgotten = forgotten || r.removed;
     onBoard = onBoard || r.onBoard;
   }
-  // The note that this browser's records moved to an account goes too, signed in or out (AM.39).
-  const browser = browserOf(who);
-  if (browser) await deps.kv.delete(`moved/${browser}`);
   const out: ForgetResult = { forgotten, onBoard };
   // The board the page shows, from the store, not from Netlify's edge copy of GET /api/board (review, AM.7).
   if (isMode(body.mode)) out.board = ranked((await deps.kv.get(boardKey(body.mode, body.period === 'week' ? 'week' : 'all', isoWeek(deps.now()))))?.value);

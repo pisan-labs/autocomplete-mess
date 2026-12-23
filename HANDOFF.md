@@ -580,3 +580,17 @@ lets it go on.
   a note from before the game, and an account whose record is gone too.
 - **Left:** AM.73's second window (a score after the platform's 200 and
   before the sign-in is deleted), as in section 22.
+
+## 24. After #7: AM.79, AM.80, AM.81
+
+- **AM.79:** a score that follows a sign-in reads the account's record again
+  after it moves the entries; if a deletion of the account removed it
+  meanwhile (boards first, record last), the score takes the account's
+  entries off the game's two boards again and answers 409 `forgotten`.
+- **AM.80:** the `moved/` note is followed only when it was written after this
+  send began (not the game); adopt writes the note before it deletes the
+  browser's record; Forget me deletes the note before the records. Tests: a
+  score in the gap between adopt's delete and the end of the sign-in, a note
+  from between the game's start and the send, and Forget me's order.
+- **AM.81:** the count kept for the platform's forget call is described as
+  "when your HintWise account is deleted, or someone tries to delete it".

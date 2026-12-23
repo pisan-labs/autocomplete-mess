@@ -22,6 +22,23 @@ export const KEEP_WEEKS = 2;
  */
 export const RETAIN_MONTHS = 12;
 
+/**
+ * How long the note that an account is being deleted (`deleted/<account>`,
+ * `{ v, at }`) holds it: long past the platform's second or so between this
+ * game's answer and the sign-in's deletion. While it holds, a start, a score
+ * or a sign-in writes nothing under the account (AM.73).
+ */
+export const DELETION_HOLD_MS = 15 * 60_000;
+
+export const deletedKey = (account: string): string => `deleted/${account}`;
+
+/** Whether a deletion note (absent: undefined or null) still holds at `now`; one with no readable time holds until the cleanup takes it. */
+export function stillHeld(value: unknown, now: number): boolean {
+  if (value === undefined || value === null) return false;
+  const at = typeof value === 'object' ? Date.parse(String((value as { at?: unknown }).at)) : NaN;
+  return Number.isNaN(at) || now - at < DELETION_HOLD_MS;
+}
+
 export interface PlayerRecord {
   v: 1;
   name: string | null;

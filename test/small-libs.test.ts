@@ -195,7 +195,7 @@ describe('cleanup', () => {
     expect(await kv.get('salt/2026122100')).toBeNull();
     expect(done.left).toBeGreaterThan(0);
     // No listing starts after the budget, and the log can say which were not reached.
-    expect(done.unlisted).toEqual(['board/', 'run/', 'moved/']);
+    expect(done.unlisted).toEqual(['board/', 'run/', 'moved/', 'deleted/']);
   });
 
   // Sign-in review, AM.39: the note that a browser's records moved to an account was kept for ever.
@@ -521,7 +521,7 @@ describe('the 12-month runs, round 3 of the follow-ups review (AM.50, AM.53, AM.
     const nothing = await cleanup(await leavingStore(1), new Date('2027-12-22T09:10:00Z'));
     expect(nothing).toMatchObject({ players: 0, seen: 0 });
     const allGone = await cleanup(new MemoryKV(), RUN, () => BUDGET_MS + 1);
-    expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'board/*/all', 'player/', 'seen/']);
+    expect(allGone.unlisted).toEqual(['salt/', 'rate/', 'board/', 'run/', 'moved/', 'deleted/', 'board/*/all', 'player/', 'seen/']);
   });
 });
 

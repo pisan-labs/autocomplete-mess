@@ -15,7 +15,8 @@
  *    is in the note, not its key, so each is read; one that cannot be read
  *    goes. Each run starts reading at a random place in the list, so when
  *    there are more notes than one run can read, every note is still reached
- *    within a few runs (AM.49);
+ *    within a few runs (AM.49); and the notes that an account is being
+ *    deleted, once DELETION_HOLD_MS (15 minutes) old, or unreadable (AM.73);
  * 5. in the runs at RETENTION_HOURS (UTC), first, the all-time entries of
  *    ids that have no record (a score that crossed a Forget me can leave
  *    one, AM.64), once the latest of an id's entries was set more than
@@ -42,7 +43,7 @@
  */
 import { MODES } from '../../../src/shared/api';
 import { asBoard, boardKey, isoWeek } from './board';
-import { asPlayer, forgetMany, KEEP_WEEKS, lastPlayed, retainedSince, seenAt, seenKey } from './records';
+import { asPlayer, forgetMany, KEEP_WEEKS, lastPlayed, retainedSince, seenAt, seenKey, stillHeld } from './records';
 import { update, type KV, type Versioned } from './store';
 
 export { KEEP_WEEKS, RETAIN_MONTHS } from './records';
@@ -74,6 +75,11 @@ export interface Cleaned {
 
 function day(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, '');
+}
+
+/** Whether a note carries a readable time. */
+function hasTime(v: unknown): boolean {
+  return !!v && typeof v === 'object' && Number.isFinite(Date.parse(String((v as { at?: unknown }).at)));
 }
 
 /** The UTC day a note of moved records was written, or null when it cannot be read. */
@@ -134,6 +140,8 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
     const written = noteDay(v);
     return written === null || written < yesterday;
   });
+  // deleted/<account>: { v, at }, once it no longer holds (or cannot be read).
+  await sweep('deleted/', () => true, 'notes', (v) => !stillHeld(v, now.getTime()) || !hasTime(v));
   if (RETENTION_HOURS.includes(now.getUTCHours())) {
     const since = retainedSince(now);
     // Stranded entries first: few reads, and a long sweep below cannot starve them (AM.69).

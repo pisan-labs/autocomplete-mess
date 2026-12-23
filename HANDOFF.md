@@ -613,3 +613,18 @@ lets it go on.
   from between the game's start and the send, and Forget me's order.
 - **AM.81:** the count kept for the platform's forget call is described as
   "when your HintWise account is deleted, or someone tries to delete it".
+
+## 25. After #7: AM.73's second window, the deletion note
+
+- A forget that deletes an account (the platform's call, or this game's own
+  Delete my account once the sign-in age is checked) first writes
+  `deleted/<account>` (`{ v, at }`, records.ts). For DELETION_HOLD_MS (15
+  minutes) a start, a score or a sign-in under that account answers 401
+  `account-deleted` before anything is written (a start goes on under the
+  browser's code, as for any sign-in that cannot be used). Forget me writes
+  no note, and the platform's retries still go through.
+- The hourly cleanup deletes a note once it no longer holds, or when it
+  cannot be read (cleanup.ts point 4).
+- The page and the README say so, and that Download my data leaves the note
+  out; `test/outside-forget.test.ts` pins both.
+- This is its own commit, so it can be dropped without touching the rest.

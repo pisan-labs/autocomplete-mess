@@ -48,3 +48,4 @@
 2026-12-23 [code] PR #7 review r2: AM.77 a score that crosses a sign-in follows the records to the account; AM.78 the per-account forget count in the privacy text.
 2026-12-23 [code] After #7: AM.79 a followed score reads the account again; AM.80 the moved note's order and time; AM.81 the count clause covers attempted deletions.
 2026-12-23 [code] Pick it wrong choices leave out grim words (owner's default 23 Dec): scripts/grim-words.ts; 23 rows remade; data test checks every row.
+2026-12-23 [code] After #7: AM.73 window 2, a 15-minute note per account deletion stops a start, score or sign-in from writing under it; privacy text names it.

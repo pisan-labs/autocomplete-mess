@@ -1852,3 +1852,69 @@ describe('after #7: the order of the moved note, and a deletion behind a followe
     expect(await entries(h, `board/sayings-type/week/${isoWeek(h.clock.now)}`)).toEqual([]);
   });
 });
+
+describe('after #7: the note that an account is being deleted (AM.73, window 2)', () => {
+  const GOOD = { authorization: 'Bearer good.session.token' };
+  const PLATFORM = { confirm: 'DELETE' };
+  const account = () => sha256Hex(`user:${USER_ID}`);
+  const device = (t: string) => sha256Hex(`player:${t}`);
+  const allTime = async (h: ReturnType<typeof harness>) => ((await h.kv.get('board/sayings-type/all'))?.value as { entries: { player: string }[] } | undefined)?.entries ?? [];
+
+  it('a score sent after the game confirmed the deletion, before the sign-in is deleted, writes nothing under the account', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 1, 'sayings-type', TOKEN_B);
+    expect((await h.call('POST', '/api/forget', PLATFORM, GOOD)).status).toBe(200);
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_B }, GOOD);
+    expect(r.status).toBe(401);
+    expect(r.body.error).toBe('account-deleted');
+    expect(await h.kv.get(`player/${await account()}`)).toBeNull();
+    expect(await allTime(h)).toEqual([]);
+    expect(await h.kv.get('name/ada')).toBeNull();
+    // The platform's retry still goes through.
+    expect((await h.call('POST', '/api/forget', PLATFORM, GOOD)).body).toMatchObject({ forgotten: false });
+  });
+
+  it('a sign-in in those minutes moves nothing to the account, and a start goes on under the browser', async () => {
+    const h = harness();
+    await h.call('POST', '/api/scores', { runId: await finishedRun(h, 1), name: 'Ada', token: TOKEN_A });
+    await h.call('POST', '/api/forget', PLATFORM, GOOD);
+    expect((await h.call('POST', '/api/me', { token: TOKEN_A }, GOOD)).status).toBe(401);
+    expect(await h.kv.get(`player/${await device(TOKEN_A)}`)).not.toBeNull();
+    const start = await h.call('POST', '/api/runs', { mode: 'texts-type', token: TOKEN_A }, GOOD);
+    expect(start.status).toBe(201);
+    expect(start.body.asAccount).toBe(false);
+    expect(await h.kv.keys(`seen/${await account()}/`)).toEqual([]);
+  });
+
+  it('holds for 15 minutes only, so a deletion that failed leaves the account usable again', async () => {
+    const h = harness();
+    await h.call('POST', '/api/forget', PLATFORM, GOOD);
+    h.clock.now = new Date(h.clock.now.getTime() + 14 * 60_000);
+    expect((await h.call('POST', '/api/me', {}, GOOD)).status).toBe(401);
+    h.clock.now = new Date(h.clock.now.getTime() + 60_000);
+    expect((await h.call('POST', '/api/me', {}, GOOD)).status).toBe(200);
+  });
+
+  it('is written by this game’s own Delete my account too, and not by Forget me', async () => {
+    const h = harness();
+    const key = `deleted/${await account()}`;
+    await h.call('POST', '/api/forget', { token: TOKEN_A }, GOOD);
+    await h.call('POST', '/api/forget', { token: TOKEN_A });
+    expect(await h.kv.get(key)).toBeNull();
+    // A sign-in too old for a deletion is refused before anything is written.
+    await h.call('POST', '/api/forget', { token: TOKEN_A, deleting: true }, { authorization: `Bearer ${sessionSignedIn(20)}` });
+    expect(await h.kv.get(key)).toBeNull();
+    expect((await h.call('POST', '/api/forget', { token: TOKEN_A, deleting: true }, { authorization: `Bearer ${sessionSignedIn(1)}` })).status).toBe(200);
+    expect(await h.kv.get(key)).not.toBeNull();
+  });
+
+  it('the hourly cleanup deletes a note once it no longer holds, or cannot be read, and keeps a younger one', async () => {
+    const h = harness();
+    const now = new Date('2026-12-23T12:10:00Z');
+    await h.kv.create('deleted/old', { v: 1, at: '2026-12-23T11:54:00.000Z' });
+    await h.kv.create('deleted/young', { v: 1, at: '2026-12-23T12:00:00.000Z' });
+    await h.kv.create('deleted/unreadable', { v: 1 });
+    await cleanup(h.kv, now);
+    expect((await h.kv.keys('deleted/')).sort()).toEqual(['deleted/young']);
+  });
+});

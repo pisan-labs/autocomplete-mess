@@ -43,7 +43,10 @@ no head start.
   here, and the record of sentences you have been shown. If this game cannot
   confirm that (from another app, the sign-in service waits 8 seconds for
   it), your account is not deleted, and you are told so and asked to try
-  again. What a browser
+  again. For 15 minutes from when a deletion is asked (also if it fails), a
+  note of it, under a scrambled form of the account's id, stops this game
+  from saving anything more to the account; the cleanup deletes the note
+  within about an hour after that. What a browser
   played signed out stays with that browser until you sign in there, which
   moves it to your account; the sign-in service cannot reach it before
   then, so to remove it without signing in, use Forget me in that browser.
@@ -87,8 +90,8 @@ no head start.
   under it).
 - Visits are counted without cookies by HintWise’s own analytics.
 
-**Download my data** saves all of it except the games of the last two days
-and this hour's counts: your name and when you took it, best streaks, when your record was made and
+**Download my data** saves all of it except the games of the last two days,
+this hour's counts and a deletion's 15-minute note: your name and when you took it, best streaks, when your record was made and
 changed and when you last put a game on the board (your name and streaks
 are deleted 12 months after that), the sentences you have been shown (by id)
 and when you last played each game, each of your board

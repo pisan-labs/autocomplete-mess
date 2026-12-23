@@ -46,7 +46,7 @@ import { asBoard, boardKey, isoWeek, rankOf, ranked, withMerged, withName, witho
 import { applyAnswer, CHOICES, giveUp, isRun, newRun, pickNext, poolOf, recordAfter, recordsMerged, toView, type Answer, type Puzzle, type Rng, type Run, type Step } from './game';
 import { isToken, newRunId, runKey } from './ids';
 import { accountWithin, addressWithin, playerWithin } from './limits';
-import { asPlayer, boardsKept, forgetOne, idsOf, later, ownerOf, releaseName, seenAt, seenKey, type PlayerRecord } from './records';
+import { asPlayer, boardsKept, deletedKey, forgetOne, idsOf, later, ownerOf, releaseName, seenAt, seenKey, stillHeld, type PlayerRecord } from './records';
 import { update, type KV } from './store';
 
 export interface Deps {
@@ -210,6 +210,10 @@ async function whoIs(req: Request, body: Record<string, unknown>, deps: Deps): P
  */
 async function whoMerged(req: Request, body: Record<string, unknown>, deps: Deps): Promise<Who> {
   const who = await whoIs(req, body, deps);
+  // An account being deleted takes nothing more: no start, score or sign-in writes under it (AM.73).
+  if (who.signedIn && stillHeld((await deps.kv.get(deletedKey(who.player)))?.value, deps.now().getTime())) {
+    reject(401, 'account-deleted', 'This HintWise account is being deleted, so nothing more is saved to it.');
+  }
   if (who.device) await adopt(who.device, who.player, deps);
   return who;
 }
@@ -722,6 +726,9 @@ async function forget(req: Request, body: Record<string, unknown>, deps: Deps): 
     const session = bearerToken(req.headers.get('authorization')) ?? '';
     if (!recentEnough(signedInAt(session), deps.now().getTime())) return fail(403, 'reauth', SIGN_IN_AGAIN_FIRST);
   }
+  // An account deletion, from the platform or this game's own Delete my account: a note first, so a start, score or
+  // sign-in that lands before the sign-in service deletes the account writes nothing under it again (AM.73).
+  if (who.signedIn && (fromPlatform || body.deleting === true)) await update(deps.kv, deletedKey(player), () => ({ v: 1, at: deps.now().toISOString() }));
   // The game on screen ends here: it would otherwise write the record of sentences shown again (AM.12).
   const openRun = runKey(body.runId);
   if (openRun) {

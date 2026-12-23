@@ -42,3 +42,4 @@
 2026-12-22 [code] Follow-ups review r3: AM.58 last game on board in my data; AM.59 undated records dated together; AM.60 dated reservations; AM.61 Forget me reads boards together; AM.62 tests, texts.
 2026-12-22 [code] Follow-ups review r4: AM.63 name time in my data; AM.64 stranded all-time entries swept; AM.65 entry counts as stored; AM.66 one release per name; AM.67 delete order, tests.
 2026-12-22 [code] Follow-ups review r5: AM.69 stranded entries swept first, records read before records of sentences; AM.71 comment. AM.68, AM.70, AM.71 tests left for after #6.
+2026-12-23 [code] Pick it wrong choices leave out grim words (owner's default 23 Dec): scripts/grim-words.ts; 23 rows remade; data test checks every row.

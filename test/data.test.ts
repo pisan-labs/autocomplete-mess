@@ -6,6 +6,7 @@ import { changedPositions, LEVEL_2_FROM, LEVEL_3_FROM, words, type Puzzle } from
 import { MAX_GUESS_CHARS } from '../netlify/functions/lib/handler';
 import { distance, judge, normalize } from '../netlify/functions/lib/match';
 import { PUZZLES, withDeck } from '../netlify/functions/lib/puzzles';
+import { isGrimWord } from '../scripts/grim-words';
 
 const core = (token: string) => token.toLowerCase().replace(/^[^a-z]+|[^a-z]+$/g, '');
 
@@ -93,6 +94,14 @@ describe.each(['sayings', 'texts'] as const)('the %s deck', (deck) => {
     }
     // Nothing on screen that the word filter calls offensive.
     for (const w of words(`${p.mess} ${p.answer} ${(p.decoys ?? []).join(' ')}`)) expect(isOffensiveName(w), `${p.id}: ${w}`).toBe(false);
+    // No wrong word in a wrong choice means death, killing, hurting someone or a weapon (owner's default, 23 December 2026).
+    const bare = (w: string) => w.replace(/[^A-Za-z]/g, '').toLowerCase();
+    const right = words(p.answer).map(bare);
+    for (const d of p.decoys ?? []) {
+      words(d).forEach((w, i) => {
+        if (bare(w) !== right[i]) expect(isGrimWord(bare(w)), `${p.id}: ${d}`).toBe(false);
+      });
+    }
     if (p.style === 'pick') expect(pickShapeProblem(p), p.id).toBeNull();
     else expect(p.decoys, `${p.id}: only Pick it has wrong choices`).toBeUndefined();
   });

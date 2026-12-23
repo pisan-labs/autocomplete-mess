@@ -540,6 +540,25 @@ lets it go on.
   12-month sweeps make one full pass in ceil(keys / keys per run) runs instead
   of starting at a random place. Every key is reached either way.
 
+## 21. Pick it's wrong choices leave out grim words (owner's default, 23 December 2026)
+
+- The owner's default of 23 December (HintWise decisions, "autocomplete-mess
+  Pick it decoy words: default taken"): the generator leaves out death,
+  violence and slurs, and the wrong choices are made again.
+- `scripts/grim-words.ts` lists words whose everyday meaning is death,
+  killing, hurting someone or a weapon. Slurs were left out already
+  (`isOffensiveName`). Words with a harmless everyday meaning stay (fire,
+  shot, cut, sick, beat, hurt).
+- `scripts/make-decoys.mts` drops them after each word has drawn its seeded
+  number, so `npm run decoys -- --all` changed only the 23 Pick it rows that
+  used one; the script before the change reproduces the stored data exactly.
+- `test/data.test.ts` checks that no wrong word in a wrong choice is on the
+  list; on the old data it fails on all 23 rows.
+- Not changed: the answers, and the hand-written messes. A few messes use
+  "war", "hit", "bury", "knife", "fight" or "punch" as autocorrect slips
+  (s028, s049, s119, s216, s247, s337, s399, s734, s775, t118, t181, t188,
+  t265, t361, t469, t473, t550).
+
 ## 22. Pull request #7, round 2: AM.72 to AM.75
 
 - **AM.72:** the deletion sentences on the page and in the README hold for

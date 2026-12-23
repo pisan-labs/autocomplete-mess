@@ -47,6 +47,12 @@ Each row:
   SCOWL's notice is at the end of this file).
   Where the script finds no two places, it says so: change the mess, or write
   the three by hand in the same shape, which the script then keeps.
+  The script never picks a word whose everyday meaning is death, killing,
+  hurting someone or a weapon (`scripts/grim-words.ts`; owner's default,
+  23 December 2026: the game is offered as a class warm-up). Words with a
+  harmless everyday meaning (fire, shot, cut, sick) stay. Those words are
+  left out after each has drawn its seeded number, so the list changes the
+  choices of only the sentences that used one (23 of them when it was added).
 
 `npm test` checks every row (`test/data.test.ts`):
 - word for word: the mess has as many words as the answer;
@@ -56,6 +62,7 @@ Each row:
 - every sentence in one game, and at least 400 in each game with plenty at
   every level;
 - nothing the word filter calls offensive, wrong choices included;
+- no wrong word in a wrong choice is on the grim list;
 - Pick it's wrong choices have the shape above; and `test/pick-fair.test.ts`
   checks that rules which know nothing about the sentence (words in common
   with the mess, how many choices show a word, letters in common, length,

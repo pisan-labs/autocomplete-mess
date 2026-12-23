@@ -45,3 +45,4 @@
 2026-12-22 [code] After #6: AM.68 stranded sweep reads again before removing; AM.70 an id's latest entry decides; AM.71 tests for five reverts and the cleanup header.
 2026-12-22 [code] AM.15 point 2 (i): the platform now asks /api/forget at any account deletion; contract tests, and the page, README and DEPLOY say what is true now.
 2026-12-23 [code] PR #7 review r1: AM.72 deletion sentence for both ways in; AM.73 a score re-reads its record; AM.74 the platform's forget call counted per account; AM.75 texts.
+2026-12-23 [code] PR #7 review r2: AM.77 a score that crosses a sign-in follows the records to the account; AM.78 the per-account forget count in the privacy text.

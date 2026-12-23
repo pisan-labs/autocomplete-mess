@@ -1595,3 +1595,102 @@ describe('the follow-ups after #6: the stranded sweep and my data (AM.68, AM.71)
     expect(mine.nameTakenAt).toBeNull();
   });
 });
+
+describe('round 3 of #7: a score that crosses a sign-in in another tab (AM.77)', () => {
+  const GOOD = { authorization: 'Bearer good.session.token' };
+  const device = (t: string) => sha256Hex(`player:${t}`);
+  const entries = async (h: ReturnType<typeof harness>, key: string) => ((await h.kv.get(key))?.value as { entries: { player: string; name: string; best: number }[] } | undefined)?.entries ?? [];
+
+  /** The score's store, with `hook` run inside the first call it matches; the hook's own calls pass straight through. */
+  function crossing(h: ReturnType<typeof harness>, match: (op: string, key: string) => boolean, hook: () => Promise<void>) {
+    const real = h.kv;
+    let armed = true;
+    const at = async (op: string, key: string) => {
+      if (armed && match(op, key)) {
+        armed = false;
+        await hook();
+      }
+    };
+    h.deps.kv = {
+      get: async (k) => (await at('get', k), real.get(k)),
+      create: async (k, v) => (await at('create', k), real.create(k, v)),
+      replace: async (k, v, e) => (await at('replace', k), real.replace(k, v, e)),
+      delete: async (k) => (await at('delete', k), real.delete(k)),
+      keys: (p) => real.keys(p),
+    };
+  }
+
+  it('follows the records to the account when the sign-in lands between the record and the board writes', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 2);
+    const signIn = () => h.call('POST', '/api/me', { token: TOKEN_A }, GOOD).then(() => undefined);
+    crossing(h, (op, key) => op === 'get' && key === 'board/sayings-type/all', signIn);
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    h.deps.kv = h.kv;
+    const account = await sha256Hex(`user:${USER_ID}`);
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ name: 'Ada', streak: 2, best: 2, rank: 1, weekRank: 1 });
+    expect(await entries(h, 'board/sayings-type/all')).toEqual([expect.objectContaining({ player: account, name: 'Ada', best: 2 })]);
+    expect(await entries(h, `board/sayings-type/week/${isoWeek(h.clock.now)}`)).toEqual([expect.objectContaining({ player: account, name: 'Ada', best: 2 })]);
+    expect(((await h.kv.get(`player/${account}`))?.value as { best: Record<string, number> }).best['sayings-type']).toBe(2);
+    expect(((await h.kv.get('name/ada'))?.value as { player: string }).player).toBe(account);
+  });
+
+  it('shows the account’s own name on the entry it follows, when the account had one', async () => {
+    const h = harness();
+    const account = await sha256Hex(`user:${USER_ID}`);
+    await h.kv.create(`player/${account}`, { v: 1, name: 'Acc', best: { 'texts-type': 1 }, createdAt: 'x', updatedAt: 'x' });
+    await h.kv.create('name/acc', { v: 1, player: account, at: 'x' });
+    const runId = await finishedRun(h, 2);
+    crossing(h, (op, key) => op === 'get' && key === 'board/sayings-type/all', () => h.call('POST', '/api/me', { token: TOKEN_A }, GOOD).then(() => undefined));
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    h.deps.kv = h.kv;
+    expect(r.status).toBe(200);
+    expect(r.body.name).toBe('Acc');
+    expect(await entries(h, 'board/sayings-type/all')).toEqual([expect.objectContaining({ player: account, name: 'Acc', best: 2 })]);
+  });
+
+  it('answers 200 with the account’s place when the sign-in lands after the board writes', async () => {
+    const h = harness();
+    const runId = await finishedRun(h, 2);
+    const id = await device(TOKEN_A);
+    let reads = 0;
+    // The score's third read of the browser's record is the one after its board writes.
+    crossing(h, (op, key) => op === 'get' && key === `player/${id}` && ++reads === 3, () => h.call('POST', '/api/me', { token: TOKEN_A }, GOOD).then(() => undefined));
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    h.deps.kv = h.kv;
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ name: 'Ada', rank: 1 });
+    expect((await entries(h, 'board/sayings-type/all')).map((e) => e.player)).toEqual([await sha256Hex(`user:${USER_ID}`)]);
+  });
+
+  it('does not follow a note from before the game began: the record is gone, so the score takes off what it wrote', async () => {
+    const h = harness();
+    const id = await device(TOKEN_A);
+    const account = await sha256Hex(`user:${USER_ID}`);
+    await h.kv.create(`player/${account}`, { v: 1, name: 'Acc', best: {}, createdAt: 'x', updatedAt: 'x' });
+    await h.kv.create(`moved/${id}`, { v: 1, to: account, at: new Date(h.clock.now.getTime() - 60_000).toISOString() });
+    const runId = await finishedRun(h, 1);
+    // The record goes inside the score's board write, as the 12-month sweep or a Forget me would take it.
+    crossing(h, (op, key) => op === 'get' && key === 'board/sayings-type/all', () => h.kv.delete(`player/${id}`));
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    h.deps.kv = h.kv;
+    expect(r.status).toBe(409);
+    expect(await entries(h, 'board/sayings-type/all')).toEqual([]);
+  });
+
+  it('does not follow a note to an account whose record is gone too', async () => {
+    const h = harness();
+    const id = await device(TOKEN_A);
+    const runId = await finishedRun(h, 1);
+    h.clock.now = new Date(h.clock.now.getTime() + 60_000);
+    crossing(h, (op, key) => op === 'get' && key === 'board/sayings-type/all', async () => {
+      await h.kv.delete(`player/${id}`);
+      await h.kv.create(`moved/${id}`, { v: 1, to: 'gone-account', at: h.clock.now.toISOString() });
+    });
+    const r = await h.call('POST', '/api/scores', { runId, name: 'Ada', token: TOKEN_A });
+    h.deps.kv = h.kv;
+    expect(r.status).toBe(409);
+    expect(await entries(h, 'board/sayings-type/all')).toEqual([]);
+  });
+});

@@ -456,10 +456,45 @@ async function score(req: Request, body: Record<string, unknown>, deps: Deps): P
   // A Forget me or an account deletion that crossed this score has deleted the record by now: the entries
   // and the name this score just wrote go too, so none stays under a player who asked to be forgotten (AM.73, AM.64).
   if (!(await deps.kv.get(`player/${player}`))) {
+    // Unless a sign-in in another tab moved the record to the account meanwhile: then the score follows it (AM.77).
+    const followed = await followMove(marked, player, name, deps);
+    if (followed) return json(200, followed);
     await forgetOne(deps.kv, player, deps.now());
     return fail(409, 'forgotten', 'Your name and streaks were removed just now, so this game is not on the board.');
   }
   return json(200, result);
+}
+
+/**
+ * When a sign-in in another tab moved this player's record to an account
+ * (adopt, and its note) after this game began, and that account still has a
+ * record, the score's two entries go to the account under its name (this
+ * score's, if it has none), and the answer is the account's. Null otherwise
+ * (AM.77).
+ */
+async function followMove(run: Run, player: string, name: string, deps: Deps): Promise<ScoreResult | null> {
+  const note = noteOf((await deps.kv.get(`moved/${player}`))?.value);
+  if (!note || note.to === player || Date.parse(note.at) < Date.parse(run.startedAt)) return null;
+  const account = asPlayer((await deps.kv.get(`player/${note.to}`))?.value);
+  if (!account) return null;
+  const week = isoWeek(new Date(run.endedAt ?? deps.now().toISOString()));
+  const thisWeek = isoWeek(deps.now());
+  const shown = account.name ?? name;
+  const move = (cur: unknown) => withMerged(cur, player, note.to, shown);
+  const all = (await update(deps.kv, boardKey(run.mode, 'all', week), move)).value;
+  const wk = (await update(deps.kv, boardKey(run.mode, 'week', week), move)).value;
+  const shownWeek = week === thisWeek ? wk : (await deps.kv.get(boardKey(run.mode, 'week', thisWeek)))?.value;
+  return {
+    mode: run.mode,
+    name: shown,
+    streak: run.streak,
+    best: account.best[run.mode] ?? run.streak,
+    rank: rankOf(all, note.to),
+    weekRank: rankOf(shownWeek, note.to),
+    week: thisWeek,
+    board: ranked(all),
+    weekBoard: ranked(shownWeek),
+  };
 }
 
 /**

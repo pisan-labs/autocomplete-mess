@@ -12,7 +12,9 @@
  * - the platform's forget call at an account deletion (a session and
  *   `confirm: "DELETE"`): FORGETS_PER_ACCOUNT_HOUR per account, counted once
  *   the session is checked; the address is counted only for a session that is
- *   refused or cannot be checked (AM.74).
+ *   refused or cannot be checked (AM.74). The count is kept under the
+ *   account's hash, also for people who never played here, and goes with the
+ *   hour's other counts; the privacy text says so (AM.78).
  *
  * An address's count is spread over SHARDS keys, each with its share of the
  * limit, and a request adds to one chosen at random (the next, when it is

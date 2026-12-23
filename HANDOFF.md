@@ -562,3 +562,21 @@ lets it go on.
 - **AM.75:** the store-failure test says what is left (board entries gone,
   record and name kept) and that a retry finishes; section 15 says the same;
   `src/signin.ts`'s comment says why the page still goes first.
+
+## 23. Pull request #7, round 3: AM.77 and AM.78
+
+- **AM.78:** the README and the page now list the count kept for the
+  platform's forget call: per account, under a scrambled form of its id, for
+  the hour, also for people who never played here; the sentence says that
+  every count goes within about an hour after its hour ends.
+  `test/outside-forget.test.ts` pins both.
+- **AM.77:** a score whose record vanished between its writes and its second
+  read now looks for the note a sign-in in another tab leaves (`moved/`). If
+  the note was written after the game began and the account still has a
+  record, the score's two entries go to the account (under the account's
+  name, else this score's) and the answer is the account's, 200. Otherwise it
+  is a Forget me or a deletion, as in round 2: 409 `forgotten`. Tests: the
+  sign-in inside the board write and after it, an account with its own name,
+  a note from before the game, and an account whose record is gone too.
+- **Left:** AM.73's second window (a score after the platform's 200 and
+  before the sign-in is deleted), as in section 22.

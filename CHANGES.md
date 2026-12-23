@@ -43,3 +43,4 @@
 2026-12-22 [code] Follow-ups review r4: AM.63 name time in my data; AM.64 stranded all-time entries swept; AM.65 entry counts as stored; AM.66 one release per name; AM.67 delete order, tests.
 2026-12-22 [code] Follow-ups review r5: AM.69 stranded entries swept first, records read before records of sentences; AM.71 comment. AM.68, AM.70, AM.71 tests left for after #6.
 2026-12-23 [code] Pick it wrong choices leave out grim words (owner's default 23 Dec): scripts/grim-words.ts; 23 rows remade; data test checks every row.
+2026-12-23 [code] PR #8 review r1: the grim list names every form, adds weapon and violence words and the slurs the name filter passes; a test of the list; 6 more rows remade.

@@ -48,11 +48,14 @@ Each row:
   Where the script finds no two places, it says so: change the mess, or write
   the three by hand in the same shape, which the script then keeps.
   The script never picks a word whose everyday meaning is death, killing,
-  hurting someone or a weapon (`scripts/grim-words.ts`; owner's default,
-  23 December 2026: the game is offered as a class warm-up). Words with a
-  harmless everyday meaning (fire, shot, cut, sick) stay. Those words are
-  left out after each has drawn its seeded number, so the list changes the
-  choices of only the sentences that used one (23 of them when it was added).
+  hurting someone or a weapon, or a slur (`scripts/grim-words.ts`; owner's
+  default, 23 December 2026: the game is offered as a class warm-up). Every
+  form is named in the list ("rapes", "burying", "fought"), and
+  `test/grim-words.test.ts` holds the forms and the near words that stay
+  ("grapes", "did", "ward"). Words with a harmless everyday meaning (fire,
+  shot, cut, sick) stay. Those words are left out after each has drawn its
+  seeded number, so the list changes the choices of only the sentences that
+  used one (23 when it was added, and 6 more when it was widened).
 
 `npm test` checks every row (`test/data.test.ts`):
 - word for word: the mess has as many words as the answer;

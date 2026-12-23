@@ -497,14 +497,23 @@ retention; keep level first order".
   Pick it decoy words: default taken"): the generator leaves out death,
   violence and slurs, and the wrong choices are made again.
 - `scripts/grim-words.ts` lists words whose everyday meaning is death,
-  killing, hurting someone or a weapon. Slurs were left out already
-  (`isOffensiveName`). Words with a harmless everyday meaning stay (fire,
-  shot, cut, sick, beat, hurt).
+  killing, hurting someone or a weapon, and the slurs the nickname filter
+  (`isOffensiveName`) passes: it is tuned for names and lets through
+  "cripple", "midget", "imbecile", "cretin", "moron" and "queer" (review of
+  #8, AM.83). Every form is named, not made by a suffix rule, which would
+  also drop "did", "ward" and "raps" (AM.82). Words whose first everyday
+  sense is harmless stay (fire, shot, cut, sick, beat, hurt); the header says
+  where the line falls (AM.84). `test/grim-words.test.ts` holds the list.
 - `scripts/make-decoys.mts` drops them after each word has drawn its seeded
   number, so `npm run decoys -- --all` changed only the 23 Pick it rows that
   used one; the script before the change reproduces the stored data exactly.
 - `test/data.test.ts` checks that no wrong word in a wrong choice is on the
   list; on the old data it fails on all 23 rows.
+- Round 2 of the review of #8 widened the list (forms such as "rapes",
+  "burying"; firearm, attacker and other weapon and violence words; the
+  slurs above). `npm run decoys -- --all` then changed 6 more rows, and only
+  their wrong choices: s137 "firearm", s651 "rapes", s856 "attacker", t281
+  and t399 "burying", t930 "Queering".
 - Not changed: the answers, and the hand-written messes. A few messes use
   "war", "hit", "bury", "knife", "fight" or "punch" as autocorrect slips
   (s028, s049, s119, s216, s247, s337, s399, s734, s775, t118, t181, t188,

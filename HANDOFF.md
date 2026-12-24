@@ -491,3 +491,42 @@ retention; keep level first order".
 - **Left for a pull request after #6:** AM.68 (the sweep deletes without
   reading again), AM.70 (one old entry takes the id's newer ones too) and
   AM.71's tests.
+## 21. Pick it's wrong choices leave out grim words (owner's default, 23 December 2026)
+
+- The owner's default of 23 December (HintWise decisions, "autocomplete-mess
+  Pick it decoy words: default taken"): the generator leaves out death,
+  violence and slurs, and the wrong choices are made again.
+- `scripts/grim-words.ts` lists words whose everyday meaning is death,
+  killing, hurting someone or a weapon, and the slurs the nickname filter
+  (`isOffensiveName`) passes: it is tuned for names and lets through
+  "cripple", "midget", "imbecile", "cretin", "moron" and "queer" (review of
+  #8, AM.83). Forms are named, not made by a suffix rule, which would also
+  drop "did", "ward" and "raps" (AM.82); the forms and compounds a scan of
+  the generator's word pool finds are named, and `scripts/grim-scan.mts`
+  runs that scan again when words are added (AM.87). Words whose first everyday
+  sense is harmless stay (fire, shot, cut, sick, beat, hurt); the header says
+  where the line falls (AM.84). `test/grim-words.test.ts` holds the list.
+- `scripts/make-decoys.mts` drops them after each word has drawn its seeded
+  number, so `npm run decoys -- --all` changed only the 23 Pick it rows that
+  used one; the script before the change reproduces the stored data exactly.
+- `test/data.test.ts` checks that no wrong word in a wrong choice is on the
+  list; on the old data it fails on all 23 rows.
+- Round 2 of the review of #8 widened the list (forms such as "rapes",
+  "burying"; firearm, attacker and other weapon and violence words; the
+  slurs above). `npm run decoys -- --all` then changed 6 more rows, and only
+  their wrong choices: s137 "firearm", s651 "rapes", s856 "attacker", t281
+  and t399 "burying", t930 "Queering".
+- Round 3 named the compounds and forms still missing (deadliest, poisonous,
+  gunshot, manslaughter, suicidal, deathbed, graveyard, bloodthirsty,
+  counterattack, ...) and words of the same kinds (assassin, terrorist,
+  sniper, revolver, explosives, lethal, fatal, cemetery, morgue, gallows,
+  incest) (AM.85, AM.86). None was in a wrong choice: `npm run decoys --
+  --all` changed no row.
+- Round 4 added "rapist" and "rapists" (AM.87) and the rest of AM.86 (tomb,
+  executioner, decapitate, mutilate, maim, ammunition, dynamite, carnage,
+  casualty, guillotine, suffocate, explosion, with their forms; "warrior"
+  stays). No row changed. The texts no longer claim the list is complete.
+- Not changed: the answers, and the hand-written messes. A few messes use
+  "war", "hit", "bury", "knife", "fight" or "punch" as autocorrect slips
+  (s028, s049, s119, s216, s247, s337, s399, s734, s775, t118, t181, t188,
+  t265, t361, t469, t473, t550).

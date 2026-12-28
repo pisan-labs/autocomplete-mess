@@ -46,3 +46,7 @@
 2026-12-22 [code] AM.15 point 2 (i): the platform now asks /api/forget at any account deletion; contract tests, and the page, README and DEPLOY say what is true now.
 2026-12-23 [code] PR #7 review r1: AM.72 deletion sentence for both ways in; AM.73 a score re-reads its record; AM.74 the platform's forget call counted per account; AM.75 texts.
 2026-12-23 [code] PR #7 review r2: AM.77 a score that crosses a sign-in follows the records to the account; AM.78 the per-account forget count in the privacy text.
+2026-12-23 [code] Pick it wrong choices leave out grim words (owner's default 23 Dec): scripts/grim-words.ts; 23 rows remade; data test checks every row.
+2026-12-23 [code] PR #8 review r1: the grim list names every form, adds weapon and violence words and the slurs the name filter passes; a test of the list; 6 more rows remade.
+2026-12-23 [code] PR #8 round 3 (review r2 findings): compounds and forms (gunshot, graveyard, deadliest) and assassin, terrorist, lethal, cemetery and the like named; no row changed.
+2026-12-23 [code] PR #8 round 4 (review r3 findings): rapist(s) and AM.86's rest named; scripts/grim-scan.mts runs the pool scan; texts claim no completeness; no row changed.

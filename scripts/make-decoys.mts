@@ -25,6 +25,9 @@
  * checks that shape on every row, and that rules which know nothing about
  * the sentence find the answer no more often than chance.
  *
+ * Words whose everyday meaning is death, killing, hurting someone or a weapon
+ * are never chosen (scripts/grim-words.ts; owner's default, 23 December 2026).
+ *
  * The choice of places and words is seeded by the sentence's id, so running
  * this again gives the same choices, and a player who meets a sentence twice
  * sees the same four (in a new order).
@@ -33,6 +36,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { isOffensiveName } from '../netlify/functions/lib/blocklist';
 import { distance, normalize } from '../netlify/functions/lib/match';
+import { isGrimWord } from './grim-words';
 
 const require = createRequire(import.meta.url);
 const FILES = ['data/sayings.json', 'data/texts.json'];
@@ -171,6 +175,8 @@ function place(index: number, r: string, m: string, rng: () => number): Place | 
         Number(w[0] !== m[0] && r[0] === m[0]),
       k: rng(),
     }))
+    // Grim words go after every word has drawn its number, so leaving them out changes no other sentence's choices.
+    .filter((c) => !isGrimWord(c.w))
     .sort((x, y) => x.cost - y.cost || x.lean - y.lean || x.k - y.k);
   return costed.length ? { index, common: rBand, cost: costed[0].cost, lean: costed[0].lean, others: costed.map((c) => c.w) } : null;
 }

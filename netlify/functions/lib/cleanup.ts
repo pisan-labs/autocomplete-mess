@@ -16,7 +16,14 @@
  *    goes. Each run starts reading at a random place in the list, so when
  *    there are more notes than one run can read, every note is still reached
  *    within a few runs (AM.49);
- * 5. in the runs at RETENTION_HOURS (UTC), what has not been used for
+ * 5. in the runs at RETENTION_HOURS (UTC), first, the all-time entries of
+ *    ids that have no record (a score that crossed a Forget me can leave
+ *    one, AM.64), once the latest of an id's entries was set more than
+ *    RETAIN_MONTHS ago and its records of sentences shown are missing or as
+ *    old (AM.70), each read again just before it goes (AM.68). This is a
+ *    bounded read (four boards, at most 400 ids), so it runs before the long
+ *    sweeps of point 6 and they cannot starve it (AM.69);
+ * 6. in the same runs, what has not been used for
  *    RETAIN_MONTHS (owner, 22 December 2026: 12 months; review of main,
  *    AM.13): each record of sentences shown last written before then, and
  *    each player who last played before then (their record's playedAt, and
@@ -146,9 +153,11 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
 
   /**
    * An all-time entry whose id has no record: a score that crossed a Forget
-   * me in another tab can leave one (AM.64). It goes, with its name, once its
-   * streak was set before `since` and every record of sentences of its id is
-   * missing or older too.
+   * me in another tab can leave one (AM.64). The id goes, with its entries
+   * and its name, once the latest of its entries on the four boards was set
+   * before `since` (AM.70) and every record of sentences of its id is missing
+   * or older too. Each id is read again just before it goes, as in
+   * removePlayers: a start or a score in between keeps it (AM.68).
    */
   async function removeStranded(since: number): Promise<void> {
     if (elapsed() > BUDGET_MS) {
@@ -157,11 +166,16 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
     }
     try {
       const boards = await Promise.all(MODES.map((m) => kv.get(boardKey(m, 'all', ''))));
-      const old = new Map<string, string>();
+      // Each id's latest entry: one old entry does not take a newer one (AM.70). A time that cannot be read counts as now.
+      const latest = new Map<string, { at: number; name: string }>();
       for (const b of boards) {
-        for (const e of asBoard(b?.value).entries) if (Date.parse(e.at) < since && !old.has(e.player)) old.set(e.player, e.name);
+        for (const e of asBoard(b?.value).entries) {
+          const parsed = Date.parse(e.at);
+          const at = Number.isNaN(parsed) ? Infinity : parsed;
+          if (at >= (latest.get(e.player)?.at ?? -Infinity)) latest.set(e.player, { at, name: e.name });
+        }
       }
-      const ids = [...old.keys()];
+      const ids = [...latest].filter(([, l]) => l.at < since).map(([id]) => id);
       for (let i = 0; i < ids.length; i += BATCH) {
         if (elapsed() > BUDGET_MS) {
           done.left += ids.length - i;
@@ -172,10 +186,14 @@ export async function cleanup(kv: KV, now: Date, elapsedMs?: () => number, rando
         const records = await Promise.all(batch.map((id) => kv.get(`player/${id}`)));
         const orphans = batch.filter((_, j) => records[j] === null);
         const held = await Promise.all(orphans.map((id) => Promise.all(MODES.map((m) => kv.get(seenKey(id, m))))));
-        const leaving = orphans
+        const candidates = orphans
           .map((id, j) => ({ id, hits: held[j] }))
-          .filter(({ hits }) => hits.every((s) => s === null || (seenAt(s.value) ?? Infinity) < since))
-          .map(({ id, hits }) => ({ id, name: old.get(id) ?? null, seen: MODES.map((m) => seenKey(id, m)).filter((_, j) => hits[j] !== null) }));
+          .filter(({ hits }) => hits.every((s) => s === null || (seenAt(s.value) ?? Infinity) < since));
+        // Read again just before they go: a record since, or a record of sentences written since, keeps the id (AM.68).
+        const again = await Promise.all(candidates.map(({ id }) => Promise.all([kv.get(`player/${id}`), ...MODES.map((m) => kv.get(seenKey(id, m)))])));
+        const leaving = candidates
+          .filter(({ hits }, i) => again[i][0] === null && hits.every((s, j) => (s?.etag ?? null) === (again[i][j + 1]?.etag ?? null)))
+          .map(({ id, hits }) => ({ id, name: latest.get(id)?.name ?? null, seen: MODES.map((m) => seenKey(id, m)).filter((_, j) => hits[j] !== null) }));
         await forgetMany(kv, leaving);
         done.players += leaving.length;
       }
